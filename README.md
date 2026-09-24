@@ -2,16 +2,12 @@
 
 [简体中文](README.zh-CN.md) · [API guide](docs/api.md)
 
-Nivora is a Rust UI toolkit for applications controlled by a gamepad, touch, or a mouse. It keeps a widget tree for layout and state, then produces a display list that a graphics backend can render. The UI layer does not own a window or graphics context.
+Nivora is a Rust UI library for gamepad, touch, and mouse input. It builds a widget tree and renders its display list through wgpu or OpenGL ES 2.
 
 ![Content library in the desktop example](docs/images/showcase-controls.png)
 
-The desktop example also demonstrates an anchored choice menu and a dialog with application content:
-
 ![Anchored choice menu](docs/images/showcase-dropdown.png)
 ![Custom content dialog](docs/images/showcase-dialog.png)
-
-The large-list example scrolls through 50,000 records while mounting only the rows near the viewport:
 
 ![Virtualized list](docs/images/showcase-virtual-list.png)
 
@@ -26,19 +22,19 @@ The large-list example scrolls through 50,000 records while mounting only the ro
 - Compiled localization resources and CPU text layout shared across graphics backends.
 - wgpu and OpenGL ES 2 renderers for shapes, text, clipping, and uploaded RGBA images.
 
-The GLES2 renderer takes a host-owned current GL context and draws into its bound framebuffer. The wgpu desktop and snapshot examples remain the quickest way to explore the controls.
+The GLES2 renderer uses the host's current GL context and bound framebuffer.
 
 ![OpenGL ES 2 offscreen example](docs/images/showcase-gles2.png)
 
 ## Run the examples
 
-Use a Rust toolchain that supports edition 2024. From the repository root:
+With a Rust toolchain that supports edition 2024:
 
 ~~~sh
 cargo run -p nivora-render-wgpu --example desktop
 ~~~
 
-Arrow keys move controller focus, Enter or Space activates a control, and Escape or Backspace goes back. The mouse can click and drag controls; its wheel scrolls long content. Moving focus onto a sidebar tab immediately switches its page. The Library's Browse all button opens the large list; View content buttons open details. These content buttons require activation. Notification previews have one entry on the Components page.
+Arrow keys move focus; Enter or Space activates a control; Escape or Backspace goes back. Focusing a sidebar tab switches pages. The Library's Browse all and View content buttons open the list and details. Mouse dragging and wheel scrolling are supported.
 
 The offscreen example writes a BMP without opening a window:
 
@@ -46,7 +42,7 @@ The offscreen example writes a BMP without opening a window:
 cargo run -p nivora-render-wgpu --example snapshot -- dropdown target/dropdown.bmp 1280 720
 ~~~
 
-The snapshot example accepts `home`, `settings`, `dropdown`, `dialog-custom`, `virtual-list`, `start`, and other scenes defined in [snapshot.rs](crates/nivora-render-wgpu/examples/snapshot.rs). Its output path and width/height arguments are optional.
+Scenes include `home`, `settings`, `dropdown`, `dialog-custom`, `virtual-list`, and `start`; see [snapshot.rs](crates/nivora-render-wgpu/examples/snapshot.rs). Output path and dimensions are optional.
 
 The EGL example exercises the GLES2 renderer offscreen:
 
@@ -54,8 +50,7 @@ The EGL example exercises the GLES2 renderer offscreen:
 cargo run -p nivora-render-gles2 --example egl_snapshot -- target/gles2-snapshot.bmp
 ~~~
 
-Set `NIVORA_EGL_LIBRARY` to an EGL library path if it is outside the system search path. On Windows, its companion `libGLESv2.dll` must also be discoverable. The example accepts optional width and height arguments after the output path.
-With that variable set, `cargo test -p nivora-render-gles2 --example egl_snapshot` runs pixel readback checks.
+Set `NIVORA_EGL_LIBRARY` if EGL is outside the system search path. On Windows, its companion `libGLESv2.dll` must also be discoverable. Width and height after the output path are optional. For pixel readback checks, run `cargo test -p nivora-render-gles2 --example egl_snapshot`.
 
 | Environment variable | Use |
 | --- | --- |
@@ -64,11 +59,11 @@ With that variable set, `cargo test -p nivora-render-gles2 --example egl_snapsho
 | `NIVORA_THEME=dark` | Render a dark offscreen snapshot. |
 | `NIVORA_FONT=<path>` and `NIVORA_FONT_FAMILY=<family>` | Use a host-provided body font for both measurement and drawing. |
 
-The desktop example separates the content library, task flow, component gallery, and settings. Settings can switch theme, language, and gradient focus animation. Animation is enabled by default; the switch applies immediately and is retained across page and theme changes during the session. Scrollbars support thumb dragging and track clicks. The application remains responsible for detecting controllers and translating device buttons into `InputEvent` values.
+The desktop example has Library, Tasks, Components, and Settings pages. Settings changes theme, language, and gradient focus animation. Scrollbars support dragging and track clicks. The host maps device buttons to `InputEvent` values.
 
 ## Start building a page
 
-A page is a regular layout tree. The action type belongs to the application:
+Define an application action type and build the page:
 
 ~~~rust
 use nivora_ui::{Theme, Ui, UiError, WidgetId, WidgetSpec};
@@ -95,7 +90,7 @@ fn build_page() -> Result<(Ui<Action>, WidgetId), UiError> {
 }
 ~~~
 
-Keep the returned `WidgetId` if the application needs to read or change the switch later with `Ui::checked` and `Ui::set_checked`. Pass the page to `Navigator` for navigation and overlays. The host calls `layout`, handles input, advances animations, and renders the resulting `Frame`. See the [API guide](docs/api.md) for that loop and for control, navigation, theme, localization, image, and backend details.
+The returned `WidgetId` identifies the switch for `Ui::checked` and `Ui::set_checked`. See the [API guide](docs/api.md) for navigation, rendering, and backend setup.
 
 ## Workspace
 
@@ -107,12 +102,12 @@ Keep the returned `WidgetId` if the application needs to read or change the swit
 | `nivora-render-wgpu` | wgpu display-list renderer and maintained desktop/snapshot examples. |
 | `nivora-render-gles2` | OpenGL ES 2 display-list renderer with glyph atlases and image textures. |
 
-## Current boundaries
+## Limits
 
-The current controls support menu, settings, content browsing, and task-flow applications. Applications provide their own window, device input, image decoding, and body font when needed. Images require an explicit layout size. Virtual lists require equal-height leaf rows. Editable text with IME/selection/clipboard, variable-height lists, tables/trees, and a platform accessibility bridge are not implemented.
+The host supplies the window, device input, image decoding, and body font. Images require an explicit layout size; virtual lists require equal-height leaf rows. Text editing with IME, variable-height lists, tables, trees, and a platform accessibility bridge are not implemented.
 
-The GLES2 path uses ES2 API calls and GLSL ES 1.00 shaders. Pixel readback tests passed in a strict OpenGL ES 2.0 context using the Android SDK emulator's ANGLE DLLs, including clipping, alpha blending, text, glyph-atlas recycling, and image replacement. Set `NIVORA_REQUIRE_ES2=1` to reject a newer context when reproducing the EGL checks. Vita hardware remains unvalidated. Performance has not been compared against other UI toolkits on target hardware.
+GLES2 readback tests pass in a strict OpenGL ES 2.0 context with Android SDK ANGLE. `NIVORA_REQUIRE_ES2=1` rejects newer contexts. Vita hardware has not been tested.
 
 ## License and assets
 
-Nivora source code and documentation are licensed under [MPL-2.0](LICENSE). The bundled PromptFont subset is licensed separately under the [SIL Open Font License 1.1](assets/fonts/OFL-PromptFont.txt); PromptFont is by Shinmera (Yukari Hafner). The screenshots above are generated from Nivora's own example.
+Source code and documentation: [MPL-2.0](LICENSE). PromptFont subset: [SIL Open Font License 1.1](assets/fonts/OFL-PromptFont.txt); author: Shinmera (Yukari Hafner).

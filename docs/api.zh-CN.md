@@ -2,7 +2,7 @@
 
 [English](api.md) · [中文 README](../README.zh-CN.md)
 
-本文说明各 crate 的公开接口与宿主应用的调用流程。逐项的 Rust 文档可通过以下命令生成：
+生成 Rust API 文档：
 
 ~~~sh
 cargo doc --workspace --no-deps
@@ -22,7 +22,7 @@ cargo doc --workspace --no-deps
 
 ## 1. 构建页面
 
-`Ui<Action>` 是持久控件树。`Action` 通常是应用定义的枚举；使用主题、输入和导航接口时需要实现 `Clone`。用 `WidgetSpec` 创建控件，插入后保存需要更新的 `WidgetId`。
+`Ui<Action>` 保存控件树。应用定义 `Action`，使用主题、输入和导航接口时需实现 `Clone`。`WidgetSpec` 在插入前设置布局与外观。
 
 ~~~rust
 use nivora_ui::{Theme, Ui, UiError, WidgetId, WidgetSpec};
@@ -55,7 +55,7 @@ fn settings_page(theme: Theme) -> Result<(Ui<Action>, WidgetId, WidgetId), UiErr
 }
 ~~~
 
-`Ui::insert(parent, spec)` 返回控件 ID。更底层的 `Ui::add` 分别接收 `WidgetKind`、Taffy `Style` 和 `Appearance`。滚动容器只能有一个直接子节点，可以在该节点下放任意数量的控件。
+`Ui::insert(parent, spec)` 返回 `WidgetId`。需要更新状态的控件应保存该 ID。`Ui::add` 分别接收 `WidgetKind`、Taffy `Style` 和 `Appearance`。滚动容器只能有一个直接子节点。
 
 `WidgetSpec::layout(style)` 会替换整份布局样式；`update_layout(|style| ...)` 只修改指定字段，保留构造器的默认值。`appearance` 和 `update_appearance` 对外观使用相同规则。
 
@@ -94,7 +94,7 @@ ui.set_slider_value(volume, 0.75)?;
 
 滑块和进度条使用 `0.0..=1.0`。`focus`、`set_visible`、`set_enabled`、`set_text`、`set_style` 分别处理焦点、可见性、启用状态、文字和布局。修改文字或布局会自动使缓存布局失效。宿主更换字体或测量规则后，应调用 `invalidate_layout`。
 
-通过 `Ui::appearance` 读取样式、`set_appearance` 修改样式。仅改变颜色时保留文字测量，改变文字几何属性时才使其失效。每个控件缓存有限数量的宽度测量结果，更新单条文本不会重新测量其他未变化的文本。
+通过 `Ui::appearance` 和 `set_appearance` 读取或修改样式。颜色变化保留文字测量结果；字体和尺寸变化使其失效。
 
 可见滚动条支持拖动滑块和点击轨道。`scroll_offset` 读取位置，`set_scroll_offset` 设置绝对位置并按已布局的内容范围截断。宿主失去指针捕获或窗口焦点时调用 `cancel_pointer`。
 
@@ -115,11 +115,11 @@ list.update(&mut ui, viewport, &renderer, |index| {
 
 滚动或缩放后调用 `update`；可见窗口没有变化时，它不会重新构建条目。`scroll_to_index` 可在代码中滚动到指定条目。把 Up/Down 先交给 `move_focus`，再按需交给普通的 `Ui::handle`，以便手柄焦点跨过当前挂载窗口。条目数据改变后调用 `invalidate`；条目数量改变时调用 `set_item_count`，随后再调用 `update`。`mounted_range` 和 `widget_for` 可查询当前索引与控件的对应关系。应用状态应使用条目索引或稳定数据 ID，因为槽位的 `WidgetId` 会被复用。
 
-滚动时保留仍在挂载范围内的控件及其测量结果，只重新绑定新进入的条目。列表为滚动条预留右侧空间。虚拟条目仍要求叶子控件，组合按钮卡片应放在普通布局容器中。
+`VirtualList` 只重新绑定新进入视口的条目，并为滚动条预留空间。条目必须是叶子控件；组合按钮卡片使用普通布局。
 
 ## 3. 导航、弹窗和通知
 
-`Navigator<Action>` 管理页面栈。`push_screen`、`push_screen_animated`、`replace`、`replace_animated`、`dismiss` 和 `pop` 负责页面切换。`PageOptions` 控制透明叠层和返回键行为，不限制页面布局。简单页面也可以直接使用 `Ui`，无需 `Navigator`。
+`Navigator<Action>` 管理页面栈。使用 `Ui` 创建，再用 `push_screen`、`push_screen_animated`、`replace`、`replace_animated`、`dismiss` 和 `pop` 切换页面。`PageOptions` 设置透明度和返回键行为。
 
 ~~~rust
 use nivora_ui::{Dialog, Dropdown, Navigator, Theme};
@@ -135,7 +135,6 @@ navigator.push_dialog(
         .default_button(1),
 )?;
 
-// 对话框处理结束后，应用可以按需打开选择菜单。
 navigator.pop();
 let menu = Dropdown::new()
     .option("浅色", Action::SelectLight)
@@ -146,7 +145,7 @@ navigator.push_dropdown(Theme::light(), menu)?;
 
 弹窗最多三个按钮；没有按钮的弹窗必须允许取消。`Dialog::content` 可在消息与底部按钮之间插入普通控件。调用 `push_dropdown_at(theme, anchor_id, menu)` 前，需要先布局当前页，才能取得锚点位置。可取消的下拉菜单支持返回键和点按外部关闭。
 
-不透明页面以 140 ms 的短距离位移入场，全程保持完全不透明，旧页面内容立即退出绘制列表。布局后调用 `set_screen_transition_region(rect)` 可将位移限制在内容区域，让导航与视口裁剪保持固定。返回时显示保留的页面，避免新旧文字与图片重叠；Demo 重复激活当前标签时保留现有页面。弹窗仍在底层页面上淡入淡出。两个后端均支持 `ImageOptions::opacity`，上传图片和缺失图片占位都参与透明度变化（0–255，默认 255）；构造图片选项时建议保留 `..Default::default()`。
+不透明页面以 140 ms 位移入场。布局后调用 `set_screen_transition_region(rect)` 可限定移动区域。弹窗使用淡入淡出动画。
 
 输入只发送给栈顶页面。`Navigator::handle` 返回 `NavigationEvent::Action(action)`、`PagePopped` 或 `BackAtRoot`。`dismiss` 启动退出动画，`pop` 立即移除页面。`notify` 和 `notify_on` 显示定时、不可交互的通知；`NotificationSide` 决定左右位置。
 
@@ -179,7 +178,7 @@ RenderBackend::render(
 
 `DesignViewport::new(physical, logical_width)` 可以指定逻辑宽度；`switch_size` 使用 1280 逻辑单位的预设。指针坐标和绘制命令随视口缩放，方向键事件保持原样，逻辑高度按物理窗口比例确定。
 
-未修改控件树、视口和测量规则时，`Ui::layout` 和 `Navigator::layout` 会复用已计算的布局。动画进行时，每帧调用 `advance(Duration)`；返回值可用于决定是否继续请求重绘。
+`Ui::layout` 和 `Navigator::layout` 会复用未变化的布局。动画进行时每帧调用 `advance(Duration)`；返回 `true` 时继续请求重绘。
 
 `FocusNavigation::Explicit` 关闭方向键自动移焦，适合自行处理方向键的页面。触摸会隐藏手柄焦点装饰，方向键输入会重新显示。`Ui::focus` 和 `clear_focus` 可显式控制焦点。
 
@@ -199,11 +198,11 @@ let theme = base.with_palette(colors);
 
 宿主保存主题选择和业务状态；切换主题时用新 `Theme` 重建页面，再通过构建参数或 `Ui` setter 恢复控件值。
 
-两种主题默认开启渐变焦点动效。使用 `Theme::light().with_animated_focus(false)` 可选择静态焦点描边；改变选项后需重建已有主题控件。桌面设置页提供此开关，切换深浅主题时保留选择。该开关只控制焦点渐变，不影响页面过渡、加载指示和其他控件反馈。
+两种主题默认开启渐变焦点动效。`with_animated_focus(false)` 使用静态描边。改变此设置后需重建已有控件。
 
 `ControllerLayout` 支持 `Switch`、`Xbox`、`PlayStation`；`navigation_key` 将实体面键转换为逻辑 `Key::Accept` / `Key::Back`。`Hint::controller`、`Hint::localized` 生成底部提示，`HintSide` 控制左右位置，`on_activate` 使提示可通过触摸激活。
 
-`Localizer::new(locale)` 读取编译期打包的语言资源，并回退到英文。桌面示例使用自己的 `rust-i18n` 资源；`NIVORA_LANG` 只是示例的配置方式。应用决定语言，不需要在每帧解析 XML 或翻译文件。
+`Localizer::new(locale)` 读取编译期打包的语言资源，并回退到英文。桌面示例使用 `rust-i18n`，启动时读取 `NIVORA_LANG`。
 
 ## 6. 图片、文字与自定义后端
 
@@ -223,7 +222,7 @@ ImageBackend::upload_image(
 )?;
 ~~~
 
-`ImageOptions` 控制适配、填充、拉伸、居中，对齐位置，以及线性或最近邻采样。图片控件目前需要显式设置布局尺寸；未注册的资源会显示占位图形。
+`ImageOptions` 控制缩放、对齐、采样和透明度（`0..=255`，默认 `255`）。只设置部分字段时使用 `..Default::default()`。图片控件需要显式布局尺寸；未注册的资源显示占位图形。
 
 `nivora-platform::Frame` 是有序的 `DrawCommand` 列表，包含裁剪、填充、描边、焦点边框、阴影、文字和图片。自定义后端实现 `TextMeasurer` 与 `RenderBackend<Target>`；如需图片，还要实现 `ImageBackend<Context>`。文字测量应与实际绘制使用相同字体和排版规则。`nivora-text::TextLayout` 提供与图形 API 无关的 CPU 排版，两个现有后端都复用这套排版和显示列表。
 
@@ -249,6 +248,6 @@ unsafe { renderer.destroy(&gl) };
 
 ## 错误与示例
 
-控件构建和布局使用 `UiError` 报告无效 ID、错误的父容器、滚动内容限制、弹窗配置错误和 Taffy 布局错误。`RgbaImage::new` 返回 `ImageDataError`；wgpu 图片上传返回 `ImageUploadError`，GLES2 后端以 `Gles2Error` 报告 GL 资源、着色器、尺寸或上传错误。宿主应在页面构建和资源加载边界处理这些错误。
+控件构建和布局返回 `UiError`。`RgbaImage::new` 返回 `ImageDataError`；wgpu 图片上传返回 `ImageUploadError`；GLES2 资源、着色器和上传失败返回 `Gles2Error`。
 
 完整宿主示例见 [desktop.rs](../crates/nivora-render-wgpu/examples/desktop.rs)，离屏渲染见 [snapshot.rs](../crates/nivora-render-wgpu/examples/snapshot.rs)。
