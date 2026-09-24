@@ -1,4 +1,6 @@
-use nivora_platform::{Color, FontRole, ImageOptions, Point, Rect, TextAlign};
+use std::cell::RefCell;
+
+use nivora_platform::{Color, FontRole, ImageOptions, Point, Rect, Size, TextAlign, TextMeasurer};
 use taffy::geometry::Point as LayoutPoint;
 use taffy::prelude::{Dimension, FlexDirection, NodeId, Style};
 use taffy::style::Overflow;
@@ -348,6 +350,7 @@ pub struct Appearance {
     pub background: Option<Color>,
     pub disabled_background: Option<Color>,
     pub focus_background: Option<Color>,
+    pub hover_background: Option<Color>,
     pub foreground: Color,
     pub disabled_foreground: Option<Color>,
     pub border_color: Option<Color>,
@@ -382,6 +385,7 @@ impl Default for Appearance {
             background: None,
             disabled_background: None,
             focus_background: None,
+            hover_background: None,
             foreground: Color::WHITE,
             disabled_foreground: None,
             border_color: None,
@@ -478,4 +482,43 @@ pub(crate) struct Widget<Action> {
     pub(crate) display_text: Option<String>,
     pub(crate) text_wraps: bool,
     pub(crate) full_text_width: f32,
+    pub(crate) text_display_size: Option<Size>,
+    pub(crate) measurements: RefCell<Vec<(Option<u32>, Size)>>,
+}
+
+impl<Action> Widget<Action> {
+    pub(crate) fn measure_text(&self, measurer: &impl TextMeasurer, width: Option<f32>) -> Size {
+        let key = width.map(f32::to_bits);
+        {
+            let measurements = self.measurements.borrow();
+            if let Some((_, size)) = measurements.iter().find(|(cached, _)| *cached == key) {
+                return *size;
+            }
+            // A wider constraint cannot reflow text that already fits without wrapping.
+            if let Some(width) = width
+                && let Some((_, size)) = measurements
+                    .iter()
+                    .find(|(cached, size)| cached.is_none() && size.width <= width)
+            {
+                return *size;
+            }
+        }
+        let size = measurer.measure_text(
+            self.kind.text().unwrap_or_default(),
+            self.appearance.font_size,
+            width,
+        );
+        let mut cache = self.measurements.borrow_mut();
+        // Bound per-widget storage during continuous window resizing.
+        if cache.len() == 8 {
+            cache.remove(0);
+        }
+        cache.push((key, size));
+        size
+    }
+
+    pub(crate) fn invalidate_text(&mut self) {
+        self.measurements.get_mut().clear();
+        self.text_display_size = None;
+    }
 }

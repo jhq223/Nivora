@@ -9,7 +9,169 @@ use nivora_ui::{
 use std::{cell::Cell, time::Duration};
 struct FixedText;
 
+#[test]
+fn vertical_text_insets_preserve_a_full_line_and_selector_values_stay_inside_short_rows()
+-> Result<(), UiError> {
+    let theme = Theme::light();
+    let mut ui = theme.page::<()>()?;
+    let label = ui.insert(
+        ui.root(),
+        theme
+            .label("中文 Agjp", 21.0)
+            .layout(Style {
+                size: LayoutSize {
+                    width: Dimension::length(400.0),
+                    height: Dimension::length(48.0),
+                },
+                ..Style::default()
+            })
+            .update_appearance(|a| a.text_inset.y = 14.0),
+    )?;
+    let selector = ui.insert(
+        ui.root(),
+        theme.selector_cell("语言", "简体中文", ()).layout(Style {
+            size: LayoutSize {
+                width: Dimension::length(320.0),
+                height: Dimension::length(44.0),
+            },
+            ..Style::default()
+        }),
+    )?;
+    ui.layout(
+        Size {
+            width: 800.0,
+            height: 120.0,
+        },
+        &FixedText,
+    )?;
+    for command in ui.frame().commands {
+        if let DrawCommand::Text {
+            bounds,
+            font_size,
+            text,
+            ..
+        } = command
+            && (text == "中文 Agjp" || text == "简体中文")
+        {
+            let rect = ui
+                .rect(if text == "简体中文" {
+                    selector
+                } else {
+                    label
+                })
+                .unwrap();
+            assert!(bounds.height + 0.01 >= font_size * 1.25);
+            assert!(bounds.y >= rect.y && bounds.y + bounds.height <= rect.y + rect.height + 0.01);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn composed_button_hits_children_and_static_focus_becomes_idle() -> Result<(), UiError> {
+    let theme = Theme::light().with_animated_focus(false);
+    let mut ui = theme.page::<u8>()?;
+    let card = ui.insert(
+        ui.root(),
+        theme.button("", 7).update_layout(|style| {
+            style.flex_direction = FlexDirection::Column;
+            style.size.width = Dimension::length(300.0);
+            style.size.height = Dimension::length(120.0);
+        }),
+    )?;
+    let title = ui.insert(card, theme.label("Card title", 24.0))?;
+    ui.layout(
+        Size {
+            width: 500.0,
+            height: 300.0,
+        },
+        &FixedText,
+    )?;
+    ui.focus(card)?;
+    assert!(!ui.advance(Duration::from_secs(1)));
+    let point = ui.rect(title).unwrap().center();
+    ui.handle(InputEvent::PointerMove(point));
+    assert_eq!(ui.hovered(), Some(card));
+    ui.handle(InputEvent::PointerDown(point));
+    assert_eq!(ui.handle(InputEvent::PointerUp(point)), Some(7));
+    ui.handle(InputEvent::PointerDown(point));
+    ui.cancel_pointer();
+    assert_eq!(ui.handle(InputEvent::PointerUp(point)), None);
+    ui.set_enabled(card, false)?;
+    ui.handle(InputEvent::PointerDown(point));
+    assert_eq!(ui.handle(InputEvent::PointerUp(point)), None);
+    Ok(())
+}
+
+#[test]
+fn changing_one_label_preserves_other_text_measurements() -> Result<(), UiError> {
+    use std::cell::RefCell;
+    struct Measurer(RefCell<Vec<String>>);
+    impl TextMeasurer for Measurer {
+        fn measure_text(&self, text: &str, _: f32, _: Option<f32>) -> Size {
+            self.0.borrow_mut().push(text.into());
+            Size {
+                width: text.len() as f32 * 8.0,
+                height: 24.0,
+            }
+        }
+    }
+    let measurer = Measurer(RefCell::new(Vec::new()));
+    let mut ui = Theme::light().page::<()>()?;
+    let column = ui.insert(ui.root(), WidgetSpec::column())?;
+    let mut labels = Vec::new();
+    for i in 0..100 {
+        labels.push(ui.insert(
+            column,
+            WidgetSpec::label(format!("Label {i}")).update_layout(|s| {
+                s.size.width = Dimension::length(400.0);
+                s.size.height = Dimension::length(32.0);
+                s.flex_shrink = 0.0;
+            }),
+        )?);
+    }
+    let size = Size {
+        width: 600.0,
+        height: 480.0,
+    };
+    ui.layout(size, &measurer)?;
+    measurer.0.borrow_mut().clear();
+    ui.set_text(labels[20], "Updated")?;
+    ui.layout(size, &measurer)?;
+    assert!(!measurer.0.borrow().is_empty());
+    assert!(measurer.0.borrow().iter().all(|text| text == "Updated"));
+    measurer.0.borrow_mut().clear();
+    ui.invalidate_layout()?;
+    ui.layout(size, &measurer)?;
+    assert!(measurer.0.borrow().iter().any(|text| text == "Label 99"));
+    Ok(())
+}
+
 struct CountedText(Cell<usize>);
+
+#[test]
+fn appearance_updates_keep_measurements_for_color_changes_and_invalidate_font_changes()
+-> Result<(), UiError> {
+    let mut ui = Theme::light().page::<()>()?;
+    let label = ui.insert(ui.root(), WidgetSpec::label("Text"))?;
+    let measurer = CountedText(Cell::new(0));
+    let size = Size {
+        width: 400.0,
+        height: 200.0,
+    };
+    ui.layout(size, &measurer)?;
+    let mut appearance = ui.appearance(label).unwrap();
+    appearance.foreground = Color::rgb(255, 0, 0);
+    measurer.0.set(0);
+    ui.set_appearance(label, appearance)?;
+    ui.layout(size, &measurer)?;
+    assert_eq!(measurer.0.get(), 0);
+    appearance.font_size = 30.0;
+    ui.set_appearance(label, appearance)?;
+    ui.layout(size, &measurer)?;
+    assert!(measurer.0.get() > 0);
+    Ok(())
+}
 
 impl TextMeasurer for CountedText {
     fn measure_text(&self, text: &str, _size: f32, _max_width: Option<f32>) -> Size {
@@ -759,6 +921,7 @@ fn image_widget_emits_backend_neutral_options() -> Result<(), UiError> {
         scaling: ImageScaling::Fill,
         alignment: ImageAlignment::Right,
         interpolation: ImageInterpolation::Nearest,
+        opacity: 255,
     };
     ui.insert(
         ui.root(),

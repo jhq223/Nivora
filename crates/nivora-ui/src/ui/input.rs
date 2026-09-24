@@ -4,6 +4,9 @@ use nivora_platform::{InputEvent, Key};
 impl<Action: Clone> Ui<Action> {
     /// Returns an action when a control is activated or its value changes.
     pub fn handle(&mut self, event: InputEvent) -> Option<Action> {
+        if matches!(event, InputEvent::KeyDown(_)) {
+            self.hovered = None;
+        }
         match event {
             InputEvent::KeyDown(Key::Accept) => {
                 self.focus_visible = true;
@@ -44,6 +47,24 @@ impl<Action: Clone> Ui<Action> {
                 None
             }
             InputEvent::PointerDown(point) => {
+                self.hovered = self.hit_test(self.root, point);
+                self.scrollbar_drag = None;
+                if let Some(id) = self.scrollbar_at(self.root, point)
+                    && let Some(bar) = self.scrollbar(id)
+                {
+                    let grab_y =
+                        if point.y >= bar.thumb.y && point.y <= bar.thumb.y + bar.thumb.height {
+                            point.y - bar.thumb.y
+                        } else {
+                            bar.thumb.height * 0.5
+                        };
+                    self.pressed = None;
+                    self.pointer = None;
+                    self.focus_visible = false;
+                    self.scrollbar_drag = Some(ScrollbarDrag { id, grab_y });
+                    self.drag_scrollbar(point);
+                    return None;
+                }
                 let id = self.hit_test(self.root, point);
                 self.pointer = Some(PointerGesture {
                     start: point,
@@ -61,6 +82,11 @@ impl<Action: Clone> Ui<Action> {
                 id.and_then(|id| self.set_slider_from_point(id, point.x))
             }
             InputEvent::PointerUp(point) => {
+                if self.scrollbar_drag.is_some() {
+                    self.drag_scrollbar(point);
+                    self.scrollbar_drag = None;
+                    return None;
+                }
                 if self.pointer.take().is_some_and(|gesture| gesture.dragging) {
                     self.pressed = None;
                     return None;
@@ -75,6 +101,11 @@ impl<Action: Clone> Ui<Action> {
                 }
             }
             InputEvent::PointerMove(point) => {
+                self.hovered = self.hit_test(self.root, point);
+                if self.scrollbar_drag.is_some() {
+                    self.drag_scrollbar(point);
+                    return None;
+                }
                 if let Some(id) = self.pressed
                     && matches!(self.widgets[id.0].kind, WidgetKind::Slider { .. })
                 {
@@ -109,6 +140,48 @@ impl<Action: Clone> Ui<Action> {
                 None
             }
             _ => None,
+        }
+    }
+
+    pub(super) fn scrollbar_at(&self, id: WidgetId, point: Point) -> Option<WidgetId> {
+        let widget = &self.widgets[id.0];
+        if !widget.visible || !widget.enabled {
+            return None;
+        }
+        if matches!(widget.kind, WidgetKind::Scroll { .. }) {
+            if !widget.rect.contains(point) {
+                return None;
+            }
+            if self
+                .scrollbar(id)
+                .is_some_and(|bar| bar.track.contains(point))
+            {
+                return Some(id);
+            }
+        }
+        widget
+            .children
+            .iter()
+            .rev()
+            .find_map(|&child| self.scrollbar_at(child, point))
+    }
+
+    fn drag_scrollbar(&mut self, point: Point) {
+        let Some(drag) = self.scrollbar_drag else {
+            return;
+        };
+        if !self.is_visible_in_tree(drag.id) || !self.is_enabled_in_tree(drag.id) {
+            self.scrollbar_drag = None;
+            return;
+        }
+        let Some(bar) = self.scrollbar(drag.id) else {
+            self.scrollbar_drag = None;
+            return;
+        };
+        let travel = bar.track.height - bar.thumb.height;
+        if travel > 0.0 {
+            let progress = ((point.y - bar.track.y - drag.grab_y) / travel).clamp(0.0, 1.0);
+            let _ = self.set_scroll_offset(drag.id, progress * bar.max_offset);
         }
     }
 

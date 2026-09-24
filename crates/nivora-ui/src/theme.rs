@@ -52,9 +52,16 @@ pub struct Palette {
 pub struct Theme {
     pub variant: ThemeVariant,
     pub colors: Palette,
+    /// Animated focus is enabled by default. Disable it to let idle pages stop drawing.
+    pub animated_focus: bool,
 }
 
 impl Theme {
+    pub fn with_animated_focus(mut self, enabled: bool) -> Self {
+        self.animated_focus = enabled;
+        self
+    }
+
     /// Uses an application palette while retaining light/dark behavior rules.
     pub fn with_palette(mut self, colors: Palette) -> Self {
         self.colors = colors;
@@ -65,6 +72,7 @@ impl Theme {
     pub fn light() -> Self {
         Self {
             variant: ThemeVariant::Light,
+            animated_focus: true,
             colors: Palette {
                 background: Color::rgb(244, 245, 247),
                 backdrop: Color {
@@ -108,6 +116,7 @@ impl Theme {
     pub fn dark() -> Self {
         Self {
             variant: ThemeVariant::Dark,
+            animated_focus: true,
             colors: Palette {
                 background: Color::rgb(31, 35, 43),
                 backdrop: Color {
@@ -149,7 +158,16 @@ impl Theme {
 
     /// Creates an empty page with this theme's background.
     pub fn page<Action: Clone>(&self) -> Result<Ui<Action>, UiError> {
-        Ui::new(self.colors.background)
+        let mut ui = Ui::new(self.colors.background)?;
+        ui.set_appearance(
+            ui.root(),
+            Appearance {
+                background: Some(self.colors.background),
+                foreground: self.colors.text,
+                ..Appearance::default()
+            },
+        )?;
+        Ok(ui)
     }
 
     pub fn label<Action>(&self, text: impl Into<String>, font_size: f32) -> WidgetSpec<Action> {
@@ -201,8 +219,9 @@ impl Theme {
             .appearance(Appearance {
                 foreground: self.colors.text,
                 focus_background: Some(self.colors.highlight),
+                hover_background: Some(self.colors.highlight),
                 focus_ring: self.colors.focus,
-                focus_glow: Some(self.colors.focus_glow),
+                focus_glow: self.animated_focus.then_some(self.colors.focus_glow),
                 focus_ring_width: 3.0,
                 corner_radius: 6.0,
                 font_size: 21.5,
@@ -223,6 +242,7 @@ impl Theme {
                 appearance.background = Some(self.colors.accent);
                 appearance.disabled_background = Some(self.colors.separator);
                 appearance.focus_background = Some(self.colors.accent);
+                appearance.hover_background = Some(self.colors.accent);
                 appearance.foreground = self.colors.on_accent;
                 appearance.disabled_foreground = Some(self.colors.disabled_text);
             }
@@ -265,12 +285,14 @@ impl Theme {
                     self.colors.text
                 },
                 focus_ring: self.colors.focus,
-                focus_glow: Some(self.colors.focus_glow),
+                focus_glow: self.animated_focus.then_some(self.colors.focus_glow),
                 focus_ring_width: 3.0,
                 corner_radius: 6.0,
                 font_size: 22.0,
                 text_inset: Point { x: 20.0, y: 20.0 },
                 selection_bar: selected.then_some(self.colors.accent),
+                background: selected.then_some(self.colors.highlight),
+                hover_background: Some(self.colors.highlight),
                 ..Appearance::default()
             })
     }
@@ -410,10 +432,11 @@ impl Theme {
             background: Some(self.colors.surface),
             disabled_background: Some(self.colors.surface),
             focus_background: Some(self.colors.surface),
+            hover_background: Some(self.colors.highlight),
             foreground: self.colors.text,
             disabled_foreground: Some(self.colors.text),
             focus_ring: self.colors.focus,
-            focus_glow: Some(self.colors.focus_glow),
+            focus_glow: self.animated_focus.then_some(self.colors.focus_glow),
             focus_ring_width: 3.0,
             corner_radius: 8.0,
             font_size: 18.0,
@@ -427,9 +450,10 @@ impl Theme {
         Appearance {
             background: None,
             focus_background: Some(self.colors.highlight),
+            hover_background: Some(self.colors.highlight),
             foreground: self.colors.text,
             focus_ring: self.colors.focus,
-            focus_glow: Some(self.colors.focus_glow),
+            focus_glow: self.animated_focus.then_some(self.colors.focus_glow),
             focus_ring_width: 3.0,
             corner_radius: 8.0,
             font_size: 19.0,

@@ -585,12 +585,21 @@ impl Gles2Renderer {
                                 quad,
                                 image.texture,
                                 options.interpolation,
-                                [1.0; 4],
+                                [1.0, 1.0, 1.0, f32::from(options.opacity) / 255.0],
                                 clip.intersect(*rect),
                             );
                         }
                     } else {
-                        geometry.shape(*rect, Color::rgb(91, 91, 105), 0.0, 0.0, clip);
+                        geometry.shape(
+                            *rect,
+                            Color {
+                                a: options.opacity,
+                                ..Color::rgb(91, 91, 105)
+                            },
+                            0.0,
+                            0.0,
+                            clip,
+                        );
                     }
                 }
                 DrawCommand::Text {
@@ -634,6 +643,7 @@ impl Gles2Renderer {
             gl.disable(glow::DEPTH_TEST);
             gl.disable(glow::CULL_FACE);
             gl.disable(glow::STENCIL_TEST);
+            gl.color_mask(true, true, true, true);
             gl.enable(glow::BLEND);
             gl.blend_equation(glow::FUNC_ADD);
             gl.blend_func_separate(

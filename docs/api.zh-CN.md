@@ -70,6 +70,8 @@ fn settings_page(theme: Theme) -> Result<(Ui<Action>, WidgetId, WidgetId), UiErr
 
 `ButtonStyle` 提供 `Primary`、`Secondary`、`Text` 三种按钮角色；`Theme::button` 默认使用次要按钮样式。`Theme::choice` 是圆形单选项；`Dropdown` 将选项组合成菜单。
 
+按钮可以包含布局容器、图片和标签，组合成可点击卡片。将这些非交互子控件插入按钮 ID 下，点击子内容会激活外层按钮。
+
 ## 2. 更新状态
 
 控件的当前值保存在 `Ui` 中。处理动作后可以读取，也可以在应用状态变化时写入：
@@ -92,6 +94,10 @@ ui.set_slider_value(volume, 0.75)?;
 
 滑块和进度条使用 `0.0..=1.0`。`focus`、`set_visible`、`set_enabled`、`set_text`、`set_style` 分别处理焦点、可见性、启用状态、文字和布局。修改文字或布局会自动使缓存布局失效。宿主更换字体或测量规则后，应调用 `invalidate_layout`。
 
+通过 `Ui::appearance` 读取样式、`set_appearance` 修改样式。仅改变颜色时保留文字测量，改变文字几何属性时才使其失效。每个控件缓存有限数量的宽度测量结果，更新单条文本不会重新测量其他未变化的文本。
+
+可见滚动条支持拖动滑块和点击轨道。`scroll_offset` 读取位置，`set_scroll_offset` 设置绝对位置并按已布局的内容范围截断。宿主失去指针捕获或窗口焦点时调用 `cancel_pointer`。
+
 ### 大型列表
 
 `VirtualList` 只挂载滚动视口附近的条目。条目由普通的叶子 `WidgetSpec` 构成，可以使用主题方法和类型化动作。当前要求所有行的逻辑高度相同：
@@ -108,6 +114,8 @@ list.update(&mut ui, viewport, &renderer, |index| {
 ~~~
 
 滚动或缩放后调用 `update`；可见窗口没有变化时，它不会重新构建条目。`scroll_to_index` 可在代码中滚动到指定条目。把 Up/Down 先交给 `move_focus`，再按需交给普通的 `Ui::handle`，以便手柄焦点跨过当前挂载窗口。条目数据改变后调用 `invalidate`；条目数量改变时调用 `set_item_count`，随后再调用 `update`。`mounted_range` 和 `widget_for` 可查询当前索引与控件的对应关系。应用状态应使用条目索引或稳定数据 ID，因为槽位的 `WidgetId` 会被复用。
+
+滚动时保留仍在挂载范围内的控件及其测量结果，只重新绑定新进入的条目。列表为滚动条预留右侧空间。虚拟条目仍要求叶子控件，组合按钮卡片应放在普通布局容器中。
 
 ## 3. 导航、弹窗和通知
 
@@ -137,6 +145,8 @@ navigator.push_dropdown(Theme::light(), menu)?;
 ~~~
 
 弹窗最多三个按钮；没有按钮的弹窗必须允许取消。`Dialog::content` 可在消息与底部按钮之间插入普通控件。调用 `push_dropdown_at(theme, anchor_id, menu)` 前，需要先布局当前页，才能取得锚点位置。可取消的下拉菜单支持返回键和点按外部关闭。
+
+不透明页面以 140 ms 的短距离位移入场，全程保持完全不透明，旧页面内容立即退出绘制列表。布局后调用 `set_screen_transition_region(rect)` 可将位移限制在内容区域，让导航与视口裁剪保持固定。返回时显示保留的页面，避免新旧文字与图片重叠；Demo 重复激活当前标签时保留现有页面。弹窗仍在底层页面上淡入淡出。两个后端均支持 `ImageOptions::opacity`，上传图片和缺失图片占位都参与透明度变化（0–255，默认 255）；构造图片选项时建议保留 `..Default::default()`。
 
 输入只发送给栈顶页面。`Navigator::handle` 返回 `NavigationEvent::Action(action)`、`PagePopped` 或 `BackAtRoot`。`dismiss` 启动退出动画，`pop` 立即移除页面。`notify` 和 `notify_on` 显示定时、不可交互的通知；`NotificationSide` 决定左右位置。
 
@@ -188,6 +198,8 @@ let theme = base.with_palette(colors);
 ~~~
 
 宿主保存主题选择和业务状态；切换主题时用新 `Theme` 重建页面，再通过构建参数或 `Ui` setter 恢复控件值。
+
+两种主题默认开启渐变焦点动效。使用 `Theme::light().with_animated_focus(false)` 可选择静态焦点描边；改变选项后需重建已有主题控件。桌面设置页提供此开关，切换深浅主题时保留选择。该开关只控制焦点渐变，不影响页面过渡、加载指示和其他控件反馈。
 
 `ControllerLayout` 支持 `Switch`、`Xbox`、`PlayStation`；`navigation_key` 将实体面键转换为逻辑 `Key::Accept` / `Key::Back`。`Hint::controller`、`Hint::localized` 生成底部提示，`HintSide` 控制左右位置，`on_activate` 使提示可通过触摸激活。
 

@@ -1,7 +1,104 @@
-use nivora_platform::{InputEvent, Key, Size, TextMeasurer};
+use nivora_platform::{DrawCommand, InputEvent, Key, Point, Size, TextMeasurer};
 use nivora_ui::{Theme, UiError, VirtualList, WidgetSpec};
 
 struct FixedText;
+
+#[test]
+fn scrollbar_drag_reaches_both_ends_without_activating_a_row() -> Result<(), UiError> {
+    let theme = Theme::light();
+    let mut ui = theme.page::<usize>()?;
+    let root = ui.root();
+    let mut list = VirtualList::new(&mut ui, root, 50_000, 48.0)?;
+    let size = Size {
+        width: 800.0,
+        height: 480.0,
+    };
+    let row = |i| theme.button(format!("Item {i}"), i);
+    list.update(&mut ui, size, &FixedText, row)?;
+    let thumb = ui
+        .frame()
+        .commands
+        .iter()
+        .rev()
+        .find_map(|cmd| match cmd {
+            DrawCommand::FillRoundedRect { rect, .. } if rect.width == 6.0 => Some(*rect),
+            _ => None,
+        })
+        .expect("overflowing list has a scrollbar");
+    assert_eq!(ui.handle(InputEvent::PointerDown(thumb.center())), None);
+    let middle = Point {
+        x: size.width + 40.0,
+        y: size.height / 2.0,
+    };
+    ui.handle(InputEvent::PointerMove(middle));
+    list.update(&mut ui, size, &FixedText, row)?;
+    assert!(list.mounted_range().start > 20_000);
+    assert!(list.slot_count() <= 15);
+    let bottom = Point {
+        x: middle.x,
+        y: size.height + 40.0,
+    };
+    ui.handle(InputEvent::PointerMove(bottom));
+    list.update(&mut ui, size, &FixedText, row)?;
+    assert_eq!(list.mounted_range().end, 50_000);
+    assert_eq!(ui.handle(InputEvent::PointerUp(bottom)), None);
+    let end = ui.scroll_offset(list.scroll_widget());
+    ui.handle(InputEvent::PointerMove(thumb.center()));
+    assert_eq!(ui.scroll_offset(list.scroll_widget()), end);
+    // Clicking the track jumps to the clicked position and captures the drag.
+    ui.handle(InputEvent::PointerDown(Point {
+        x: size.width - 7.0,
+        y: 8.0,
+    }));
+    list.update(&mut ui, size, &FixedText, row)?;
+    assert_eq!(ui.scroll_offset(list.scroll_widget()), Some(0.0));
+    assert_eq!(
+        ui.handle(InputEvent::PointerUp(Point {
+            x: size.width - 7.0,
+            y: 8.0
+        })),
+        None
+    );
+    assert!(!ui.focus_visible());
+    Ok(())
+}
+
+#[test]
+fn scrolling_one_row_only_binds_the_new_item() -> Result<(), UiError> {
+    let theme = Theme::light();
+    let mut ui = theme.page::<usize>()?;
+    let root = ui.root();
+    let mut list = VirtualList::new(&mut ui, root, 50_000, 48.0)?;
+    let size = Size {
+        width: 800.0,
+        height: 480.0,
+    };
+    let row = |i| theme.button(format!("Item {i}"), i);
+    list.update(&mut ui, size, &FixedText, row)?;
+    ui.scroll_by(list.scroll_widget(), 480.0)?;
+    list.update(&mut ui, size, &FixedText, row)?;
+    let kept = list.widget_for(12).unwrap();
+    for delta in [48.0, -48.0] {
+        let mut bound = Vec::new();
+        ui.scroll_by(list.scroll_widget(), delta)?;
+        list.update(&mut ui, size, &FixedText, |i| {
+            bound.push(i);
+            row(i)
+        })?;
+        assert_eq!(bound.len(), 1);
+        assert_eq!(list.widget_for(12), Some(kept));
+        for i in list.mounted_range() {
+            let id = list.widget_for(i).unwrap();
+            let rect = ui.rect(id).unwrap();
+            assert!(
+                (rect.y - (i as f32 * 48.0 - ui.scroll_offset(list.scroll_widget()).unwrap()))
+                    .abs()
+                    < 0.1
+            );
+        }
+    }
+    Ok(())
+}
 
 impl TextMeasurer for FixedText {
     fn measure_text(&self, text: &str, _size: f32, _max_width: Option<f32>) -> Size {

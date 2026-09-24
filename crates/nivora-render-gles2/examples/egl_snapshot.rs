@@ -42,6 +42,13 @@ fn with_egl_context<T>(
     height: u32,
     body: impl FnOnce(&glow::Context) -> Result<T, Box<dyn Error>>,
 ) -> Result<T, Box<dyn Error>> {
+    // EGL_DEFAULT_DISPLAY is shared; one test must not terminate another's display.
+    #[cfg(test)]
+    static EGL_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    #[cfg(test)]
+    let _guard = EGL_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
     let egl_path = env::var("NIVORA_EGL_LIBRARY").unwrap_or_else(|_| {
         if cfg!(windows) {
             "libEGL.dll".into()
@@ -85,12 +92,24 @@ fn with_egl_context<T>(
             egl::NONE,
         ],
     )?;
-    let context = egl.create_context(
-        display,
-        config,
-        None,
-        &[egl::CONTEXT_CLIENT_VERSION, 2, egl::NONE],
-    )?;
+    let mut context_attributes = vec![egl::CONTEXT_CLIENT_VERSION, 2];
+    let extensions = egl
+        .query_string(Some(display), egl::EXTENSIONS)?
+        .to_string_lossy();
+    if extensions
+        .split_whitespace()
+        .any(|name| name == "EGL_ANGLE_create_context_backwards_compatible")
+    {
+        // Request exactly ES 2.0, rather than ANGLE's default compatible ES 3 context.
+        // https://chromium.googlesource.com/angle/angle/+/main/extensions/EGL_ANGLE_create_context_backwards_compatible.txt
+        const EGL_CONTEXT_OPENGL_BACKWARDS_COMPATIBLE_ANGLE: i32 = 0x3483;
+        context_attributes.extend([
+            EGL_CONTEXT_OPENGL_BACKWARDS_COMPATIBLE_ANGLE,
+            egl::FALSE as i32,
+        ]);
+    }
+    context_attributes.push(egl::NONE);
+    let context = egl.create_context(display, config, None, &context_attributes)?;
     egl.make_current(display, Some(surface), Some(surface), Some(context))?;
     let gl = unsafe {
         glow::Context::from_loader_function(|name| {
@@ -99,7 +118,20 @@ fn with_egl_context<T>(
                 .unwrap_or(std::ptr::null())
         })
     };
-    let result = body(&gl);
+    let version = unsafe { gl.get_parameter_string(glow::VERSION) };
+    eprintln!("GL_VERSION: {version}");
+    eprintln!("GL_RENDERER: {}", unsafe {
+        gl.get_parameter_string(glow::RENDERER)
+    });
+    eprintln!("GLSL: {}", unsafe {
+        gl.get_parameter_string(glow::SHADING_LANGUAGE_VERSION)
+    });
+    let result =
+        if env::var_os("NIVORA_REQUIRE_ES2").is_some() && !version.starts_with("OpenGL ES 2.0") {
+            Err(format!("strict ES2 required, got {version}").into())
+        } else {
+            body(&gl)
+        };
     egl.make_current(display, None, None, None)?;
     egl.destroy_context(display, context)?;
     egl.destroy_surface(display, surface)?;
@@ -228,6 +260,158 @@ mod tests {
     use nivora_platform::{Color, DrawCommand, FontRole, Frame, ImageOptions, Rect, TextAlign};
 
     #[test]
+    fn egl_recycles_glyph_pages_and_replaces_image_assets() -> Result<(), Box<dyn Error>> {
+        if env::var_os("NIVORA_EGL_LIBRARY").is_none() {
+            eprintln!("Set NIVORA_EGL_LIBRARY to run GLES2 resource readback");
+            return Ok(());
+        }
+        with_egl_context(128, 64, |gl| {
+            let mut renderer = unsafe {
+                Gles2Renderer::new_with_options(
+                    gl,
+                    nivora_render_gles2::Gles2Options {
+                        glyph_page_size: 64,
+                        cached_glyph_pages: 1,
+                    },
+                )?
+            };
+            let mut first = None;
+            for (index, text) in ["ABCDEFGH", "ijklmnop", "QRSTUVWX", "01234567", "ABCDEFGH"]
+                .iter()
+                .enumerate()
+            {
+                let color = if index % 2 == 0 {
+                    [255, 0, 0, 255]
+                } else {
+                    [0, 0, 255, 255]
+                };
+                ImageBackend::upload_image(
+                    &mut renderer,
+                    unsafe { Gles2Target::new(gl) },
+                    "tile",
+                    RgbaImage::new(1, 1, &color)?,
+                )?;
+                let frame = Frame {
+                    size: Size {
+                        width: 128.0,
+                        height: 64.0,
+                    },
+                    commands: vec![
+                        DrawCommand::FillRect {
+                            rect: Rect {
+                                x: 0.0,
+                                y: 0.0,
+                                width: 128.0,
+                                height: 64.0,
+                            },
+                            color: Color::WHITE,
+                        },
+                        DrawCommand::Text {
+                            bounds: Rect {
+                                x: 0.0,
+                                y: 0.0,
+                                width: 128.0,
+                                height: 40.0,
+                            },
+                            text: (*text).into(),
+                            font_size: 22.0,
+                            color: Color::rgb(0, 0, 0),
+                            align: TextAlign::Start,
+                            font: FontRole::Body,
+                        },
+                        DrawCommand::Image {
+                            rect: Rect {
+                                x: 0.0,
+                                y: 48.0,
+                                width: 16.0,
+                                height: 16.0,
+                            },
+                            asset: "tile".into(),
+                            options: ImageOptions::default(),
+                        },
+                    ],
+                };
+                RenderBackend::render(&mut renderer, unsafe { Gles2Target::new(gl) }, &frame)?;
+                let mut pixels = vec![0; 128 * 64 * 4];
+                unsafe {
+                    gl.read_pixels(
+                        0,
+                        0,
+                        128,
+                        64,
+                        glow::RGBA,
+                        glow::UNSIGNED_BYTE,
+                        glow::PixelPackData::Slice(Some(&mut pixels)),
+                    );
+                }
+                assert_eq!(unsafe { gl.get_error() }, glow::NO_ERROR);
+                assert_eq!(&pixels[(8 * 128 + 8) * 4..][..4], &color);
+                let ink = pixels[24 * 128 * 4..]
+                    .chunks_exact(4)
+                    .filter(|p| p[0] < 180)
+                    .count();
+                assert!(ink > 30, "glyphs must survive atlas recycling");
+                if index == 0 {
+                    first = Some(pixels);
+                } else if index == 4 {
+                    assert_eq!(first.as_ref().unwrap(), &pixels);
+                }
+            }
+            for opacity in [0, 128, 255] {
+                let frame = Frame {
+                    size: Size {
+                        width: 128.0,
+                        height: 64.0,
+                    },
+                    commands: vec![DrawCommand::Image {
+                        rect: Rect {
+                            x: 0.0,
+                            y: 0.0,
+                            width: 128.0,
+                            height: 64.0,
+                        },
+                        asset: "tile".into(),
+                        options: ImageOptions {
+                            opacity,
+                            ..Default::default()
+                        },
+                    }],
+                };
+                RenderBackend::render(&mut renderer, unsafe { Gles2Target::new(gl) }, &frame)?;
+                let mut pixel = [0; 4];
+                unsafe {
+                    gl.read_pixels(
+                        64,
+                        32,
+                        1,
+                        1,
+                        glow::RGBA,
+                        glow::UNSIGNED_BYTE,
+                        glow::PixelPackData::Slice(Some(&mut pixel)),
+                    );
+                }
+                assert!((i16::from(pixel[0]) - i16::from(opacity)).abs() <= 1);
+                assert_eq!(&pixel[1..4], &[0, 0, 255]);
+            }
+            assert!(ImageBackend::remove_image(
+                &mut renderer,
+                unsafe { Gles2Target::new(gl) },
+                "tile"
+            ));
+            assert!(!ImageBackend::remove_image(
+                &mut renderer,
+                unsafe { Gles2Target::new(gl) },
+                "tile"
+            ));
+            unsafe {
+                renderer.destroy(gl);
+            }
+            assert_eq!(unsafe { gl.get_error() }, glow::NO_ERROR);
+            Ok(())
+        })
+    }
+
+    #[test]
     fn egl_readback_checks_order_alpha_clip_shapes_and_text() -> Result<(), Box<dyn Error>> {
         if env::var_os("NIVORA_EGL_LIBRARY").is_none() {
             eprintln!("Set NIVORA_EGL_LIBRARY to run the GLES2 readback test");
@@ -309,6 +493,10 @@ mod tests {
                     },
                 ],
             };
+            // A host may leave color writes disabled after its own pass.
+            unsafe {
+                gl.color_mask(false, false, false, false);
+            }
             RenderBackend::render(&mut renderer, unsafe { Gles2Target::new(gl) }, &frame)?;
             let mut rgba = vec![0; 64 * 64 * 4];
             unsafe {

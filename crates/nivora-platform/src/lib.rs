@@ -109,11 +109,24 @@ pub enum ImageInterpolation {
     Nearest,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ImageOptions {
     pub scaling: ImageScaling,
     pub alignment: ImageAlignment,
     pub interpolation: ImageInterpolation,
+    /// Overall image opacity, from transparent (0) to opaque (255).
+    pub opacity: u8,
+}
+
+impl Default for ImageOptions {
+    fn default() -> Self {
+        Self {
+            scaling: ImageScaling::default(),
+            alignment: ImageAlignment::default(),
+            interpolation: ImageInterpolation::default(),
+            opacity: 255,
+        }
+    }
 }
 
 /// Borrowed, tightly packed RGBA8 pixels. Decoding and file access belong to the host.

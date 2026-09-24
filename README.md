@@ -4,7 +4,7 @@
 
 Nivora is a Rust UI toolkit for applications controlled by a gamepad, touch, or a mouse. It keeps a widget tree for layout and state, then produces a display list that a graphics backend can render. The UI layer does not own a window or graphics context.
 
-![Controls in the desktop example](docs/images/showcase-controls.png)
+![Content library in the desktop example](docs/images/showcase-controls.png)
 
 The desktop example also demonstrates an anchored choice menu and a dialog with application content:
 
@@ -38,7 +38,7 @@ Use a Rust toolchain that supports edition 2024. From the repository root:
 cargo run -p nivora-render-wgpu --example desktop
 ~~~
 
-Arrow keys move controller focus, Enter or Space activates a control, and Escape or Backspace goes back. The mouse can click and drag controls; its wheel scrolls long content. The sidebar changes pages when navigated with the arrow keys.
+Arrow keys move controller focus, Enter or Space activates a control, and Escape or Backspace goes back. The mouse can click and drag controls; its wheel scrolls long content. Moving focus onto a sidebar tab immediately switches its page. The Library's Browse all button opens the large list; View content buttons open details. These content buttons require activation. Notification previews have one entry on the Components page.
 
 The offscreen example writes a BMP without opening a window:
 
@@ -64,7 +64,7 @@ With that variable set, `cargo test -p nivora-render-gles2 --example egl_snapsho
 | `NIVORA_THEME=dark` | Render a dark offscreen snapshot. |
 | `NIVORA_FONT=<path>` and `NIVORA_FONT_FAMILY=<family>` | Use a host-provided body font for both measurement and drawing. |
 
-The desktop example can switch theme and language from its Settings page. The application remains responsible for detecting controllers and translating device buttons into `InputEvent` values.
+The desktop example separates the content library, task flow, component gallery, and settings. Settings can switch theme, language, and gradient focus animation. Animation is enabled by default; the switch applies immediately and is retained across page and theme changes during the session. Scrollbars support thumb dragging and track clicks. The application remains responsible for detecting controllers and translating device buttons into `InputEvent` values.
 
 ## Start building a page
 
@@ -109,7 +109,9 @@ Keep the returned `WidgetId` if the application needs to read or change the swit
 
 ## Current boundaries
 
-Applications provide their own window, device input, image decoding, and body font when needed. Images must currently be given a layout size. Virtual lists currently require equal row heights; a text-editing keyboard is not part of this release. The GLES2 path uses ES2 API calls and GLSL ES 1.00 shaders. Desktop pixel readback passed on EGL/ANGLE, which returned an ES3 context; a strict ES2 context and Vita hardware still need validation. Performance has not been compared against other UI toolkits on target hardware.
+The current controls support menu, settings, content browsing, and task-flow applications. Applications provide their own window, device input, image decoding, and body font when needed. Images require an explicit layout size. Virtual lists require equal-height leaf rows. Editable text with IME/selection/clipboard, variable-height lists, tables/trees, and a platform accessibility bridge are not implemented.
+
+The GLES2 path uses ES2 API calls and GLSL ES 1.00 shaders. Pixel readback tests passed in a strict OpenGL ES 2.0 context using the Android SDK emulator's ANGLE DLLs, including clipping, alpha blending, text, glyph-atlas recycling, and image replacement. Set `NIVORA_REQUIRE_ES2=1` to reject a newer context when reproducing the EGL checks. Vita hardware remains unvalidated. Performance has not been compared against other UI toolkits on target hardware.
 
 ## License and assets
 

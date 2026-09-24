@@ -37,6 +37,7 @@ impl std::error::Error for ImageUploadError {}
 pub(crate) struct ImageVertex {
     position: [f32; 2],
     uv: [f32; 2],
+    opacity: f32,
 }
 
 impl ImageVertex {
@@ -54,6 +55,11 @@ impl ImageVertex {
                     format: wgpu::VertexFormat::Float32x2,
                     offset: 8,
                     shader_location: 1,
+                },
+                wgpu::VertexAttribute {
+                    format: wgpu::VertexFormat::Float32,
+                    offset: 16,
+                    shader_location: 2,
                 },
             ],
         }
@@ -147,6 +153,7 @@ pub(crate) fn append_image_quad(
     quad: ImageQuad,
     width: f32,
     height: f32,
+    opacity: u8,
 ) {
     let x0 = quad.rect.x / width * 2.0 - 1.0;
     let x1 = (quad.rect.x + quad.rect.width) / width * 2.0 - 1.0;
@@ -156,6 +163,7 @@ pub(crate) fn append_image_quad(
     let v = |x, y, u, v| ImageVertex {
         position: [x, y],
         uv: [u, v],
+        opacity: f32::from(opacity) / 255.0,
     };
     vertices.extend_from_slice(&[
         v(x0, y0, u0, v0),
@@ -373,14 +381,15 @@ impl ImagePipeline {
 }
 
 const IMAGE_SHADER: &str = r#"
-struct In { @location(0) position: vec2<f32>, @location(1) uv: vec2<f32> }
-struct Out { @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f32> }
+struct In { @location(0) position: vec2<f32>, @location(1) uv: vec2<f32>, @location(2) opacity: f32 }
+struct Out { @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f32>, @location(1) opacity: f32 }
 @group(0) @binding(0) var image_texture: texture_2d<f32>;
 @group(0) @binding(1) var image_sampler: sampler;
 @vertex fn vs_main(input: In) -> Out {
     var output: Out;
     output.position = vec4<f32>(input.position, 0.0, 1.0);
     output.uv = input.uv;
+    output.opacity = input.opacity;
     return output;
 }
 fn srgb_to_linear(value: vec3<f32>) -> vec3<f32> {
@@ -393,7 +402,7 @@ fn srgb_to_linear(value: vec3<f32>) -> vec3<f32> {
     if (TARGET_SRGB) {
         color = vec4<f32>(srgb_to_linear(color.rgb), color.a);
     }
-    return color;
+    return vec4<f32>(color.rgb, color.a * input.opacity);
 }
 "#;
 

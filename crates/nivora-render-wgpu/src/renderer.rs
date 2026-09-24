@@ -9,7 +9,6 @@ use nivora_platform::{
     Rect, RenderBackend, RgbaImage, Size, TextAlign, TextMeasurer,
 };
 use nivora_text::TextLayout;
-use wgpu::util::DeviceExt;
 
 use crate::{
     geometry::{SHADER, Vertex, append_box_shadow, append_line, append_radial_glow, append_shape},
@@ -97,6 +96,7 @@ struct ImageDraw {
     interpolation: ImageInterpolation,
 }
 
+#[derive(Clone, Copy)]
 enum Draw {
     Rect(usize),
     Text(usize),
@@ -109,6 +109,7 @@ struct Geometry {
     rects: Vec<RectDraw>,
     images: Vec<ImageDraw>,
     draws: Vec<Draw>,
+    text_batches: Vec<std::ops::Range<usize>>,
     size: Size,
     srgb_target: bool,
 }
@@ -121,8 +122,28 @@ impl Geometry {
             rects: Vec::new(),
             images: Vec::new(),
             draws: Vec::new(),
+            text_batches: Vec::new(),
             size,
             srgb_target,
+        }
+    }
+
+    fn reset(&mut self, size: Size) {
+        self.vertices.clear();
+        self.image_vertices.clear();
+        self.rects.clear();
+        self.images.clear();
+        self.draws.clear();
+        self.text_batches.clear();
+        self.size = size;
+    }
+
+    fn record_text(&mut self, index: usize) {
+        if let Some(Draw::Text(batch)) = self.draws.last() {
+            self.text_batches[*batch].end = index + 1;
+        } else {
+            self.text_batches.push(index..index + 1);
+            self.draws.push(Draw::Text(self.text_batches.len() - 1));
         }
     }
 
@@ -205,6 +226,7 @@ impl Geometry {
         self.draws.push(Draw::Rect(self.rects.len() - 1));
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn add_focus_ring(
         &mut self,
         rect: Rect,
@@ -276,6 +298,7 @@ impl Geometry {
             quad,
             self.size.width,
             self.size.height,
+            options.opacity,
         );
         let end = self.image_vertices.len() as u32;
         self.images.push(ImageDraw {
@@ -302,6 +325,31 @@ pub struct WgpuUpload<'a> {
     pub queue: &'a wgpu::Queue,
 }
 
+#[derive(Default)]
+struct VertexBuffer {
+    buffer: Option<wgpu::Buffer>,
+    capacity: u64,
+}
+
+impl VertexBuffer {
+    fn upload(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, label: &str, bytes: &[u8]) {
+        if bytes.is_empty() {
+            return;
+        }
+        let needed = bytes.len() as u64;
+        if needed > self.capacity {
+            self.capacity = needed.next_power_of_two().max(1024);
+            self.buffer = Some(device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: self.capacity,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }));
+        }
+        queue.write_buffer(self.buffer.as_ref().expect("allocated above"), 0, bytes);
+    }
+}
+
 /// Renders Nivora rectangles and shaped glyphs on a caller-owned wgpu surface.
 pub struct WgpuRenderer {
     layout: TextLayout,
@@ -313,7 +361,10 @@ pub struct WgpuRenderer {
     frame_index: u64,
     rect_pipeline: wgpu::RenderPipeline,
     image_pipeline: ImagePipeline,
-    srgb_target: bool,
+    geometry: Geometry,
+    texts: Vec<TextDraw>,
+    rect_buffer: VertexBuffer,
+    image_buffer: VertexBuffer,
 }
 
 impl WgpuRenderer {
@@ -386,7 +437,10 @@ impl WgpuRenderer {
             frame_index: 0,
             rect_pipeline,
             image_pipeline: ImagePipeline::new(device, format),
-            srgb_target: format.is_srgb(),
+            geometry: Geometry::new(Size::default(), format.is_srgb()),
+            texts: Vec::new(),
+            rect_buffer: VertexBuffer::default(),
+            image_buffer: VertexBuffer::default(),
         }
     }
 
@@ -404,8 +458,10 @@ impl WgpuRenderer {
         }
         self.frame_index = self.frame_index.wrapping_add(1);
         let frame_index = self.frame_index;
-        let mut geometry = Geometry::new(frame.size, self.srgb_target);
-        let mut texts = Vec::new();
+        let geometry = &mut self.geometry;
+        geometry.reset(frame.size);
+        let texts = &mut self.texts;
+        texts.clear();
         let mut clips = vec![Clip::viewport(width, height)];
         {
             let mut fonts = self.layout.font_system_mut();
@@ -471,6 +527,10 @@ impl WgpuRenderer {
                         align,
                         font,
                     } if bounds.width > 0.0 && bounds.height > 0.0 => {
+                        let clip = clip.intersect(*bounds);
+                        if !clip.nonempty() {
+                            continue;
+                        }
                         let key = TextKey {
                             text: text.clone(),
                             font_size: font_size.to_bits(),
@@ -496,9 +556,9 @@ impl WgpuRenderer {
                             key,
                             bounds: *bounds,
                             color: *color,
-                            clip: clip.intersect(*bounds),
+                            clip,
                         });
-                        geometry.draws.push(Draw::Text(texts.len() - 1));
+                        geometry.record_text(texts.len() - 1);
                     }
                     DrawCommand::Image {
                         rect,
@@ -508,7 +568,14 @@ impl WgpuRenderer {
                         if let Some(dimensions) = self.image_pipeline.dimensions(asset) {
                             geometry.add_image(*rect, asset, *options, dimensions, clip);
                         } else {
-                            geometry.add_rect(*rect, Color::rgb(91, 91, 105), clip);
+                            geometry.add_rect(
+                                *rect,
+                                Color {
+                                    a: options.opacity,
+                                    ..Color::rgb(91, 91, 105)
+                                },
+                                clip,
+                            );
                         }
                     }
                     _ => {}
@@ -517,7 +584,7 @@ impl WgpuRenderer {
         }
 
         self.viewport.update(queue, Resolution { width, height });
-        while self.text_renderers.len() < texts.len() {
+        while self.text_renderers.len() < geometry.text_batches.len() {
             self.text_renderers.push(TextRenderer::new(
                 &mut self.atlas,
                 device,
@@ -525,51 +592,51 @@ impl WgpuRenderer {
                 None,
             ));
         }
-        for (item, renderer) in texts.iter().zip(&mut self.text_renderers) {
-            let cached = self.text_cache.get(&item.key).expect("text cached above");
-            let area = TextArea {
-                buffer: &cached.buffer,
-                left: item.bounds.x,
-                top: item.bounds.y,
-                scale: 1.0,
-                bounds: TextBounds {
-                    left: item.clip.left as i32,
-                    top: item.clip.top as i32,
-                    right: item.clip.right as i32,
-                    bottom: item.clip.bottom as i32,
-                },
-                default_color: GlyphColor::rgba(
-                    item.color.r,
-                    item.color.g,
-                    item.color.b,
-                    item.color.a,
-                ),
-                custom_glyphs: &[],
-            };
+        for (batch, renderer) in geometry.text_batches.iter().zip(&mut self.text_renderers) {
+            let areas = texts[batch.clone()].iter().map(|item| {
+                let cached = self.text_cache.get(&item.key).expect("text cached above");
+                TextArea {
+                    buffer: &cached.buffer,
+                    left: item.bounds.x,
+                    top: item.bounds.y,
+                    scale: 1.0,
+                    bounds: TextBounds {
+                        left: item.clip.left as i32,
+                        top: item.clip.top as i32,
+                        right: item.clip.right as i32,
+                        bottom: item.clip.bottom as i32,
+                    },
+                    default_color: GlyphColor::rgba(
+                        item.color.r,
+                        item.color.g,
+                        item.color.b,
+                        item.color.a,
+                    ),
+                    custom_glyphs: &[],
+                }
+            });
             renderer.prepare(
                 device,
                 queue,
                 &mut self.layout.font_system_mut(),
                 &mut self.atlas,
                 &self.viewport,
-                item.clip.nonempty().then_some(area),
+                areas,
                 &mut self.swash_cache,
             )?;
         }
-        let buffer = (!geometry.vertices.is_empty()).then(|| {
-            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("nivora rectangles"),
-                contents: bytemuck::cast_slice(&geometry.vertices),
-                usage: wgpu::BufferUsages::VERTEX,
-            })
-        });
-        let image_buffer = (!geometry.image_vertices.is_empty()).then(|| {
-            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("nivora image vertices"),
-                contents: bytemuck::cast_slice(&geometry.image_vertices),
-                usage: wgpu::BufferUsages::VERTEX,
-            })
-        });
+        self.rect_buffer.upload(
+            device,
+            queue,
+            "nivora rectangles",
+            bytemuck::cast_slice(&geometry.vertices),
+        );
+        self.image_buffer.upload(
+            device,
+            queue,
+            "nivora image vertices",
+            bytemuck::cast_slice(&geometry.image_vertices),
+        );
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("nivora frame"),
         });
@@ -590,11 +657,13 @@ impl WgpuRenderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            for draw in geometry.draws {
+            for &draw in &geometry.draws {
                 match draw {
                     Draw::Rect(index) => {
                         let draw = &geometry.rects[index];
-                        let Some(buffer) = &buffer else { continue };
+                        let Some(buffer) = &self.rect_buffer.buffer else {
+                            continue;
+                        };
                         if !draw.clip.nonempty() {
                             continue;
                         }
@@ -618,7 +687,7 @@ impl WgpuRenderer {
                     }
                     Draw::Image(index) => {
                         let draw = &geometry.images[index];
-                        let Some(buffer) = &image_buffer else {
+                        let Some(buffer) = &self.image_buffer.buffer else {
                             continue;
                         };
                         let Some(bind_group) =
@@ -642,7 +711,7 @@ impl WgpuRenderer {
         }
         queue.submit(Some(encoder.finish()));
         self.atlas.trim();
-        if frame_index % 120 == 0 {
+        if frame_index.is_multiple_of(120) {
             let oldest = frame_index.saturating_sub(120);
             self.text_cache.retain(|_, entry| entry.last_used >= oldest);
         }
@@ -673,6 +742,12 @@ impl<'a> ImageBackend<WgpuUpload<'a>> for WgpuRenderer {
 
     fn remove_image(&mut self, _context: WgpuUpload<'a>, asset: &str) -> bool {
         self.image_pipeline.remove(asset)
+    }
+}
+
+impl TextMeasurer for WgpuRenderer {
+    fn measure_text(&self, text: &str, font_size: f32, max_width: Option<f32>) -> Size {
+        self.layout.measure_text(text, font_size, max_width)
     }
 }
 
@@ -763,11 +838,5 @@ mod tests {
         }
         renderer.render(&device, &queue, &view, &frame).unwrap();
         assert_eq!(renderer.text_cache.len(), 2);
-    }
-}
-
-impl TextMeasurer for WgpuRenderer {
-    fn measure_text(&self, text: &str, font_size: f32, max_width: Option<f32>) -> Size {
-        self.layout.measure_text(text, font_size, max_width)
     }
 }

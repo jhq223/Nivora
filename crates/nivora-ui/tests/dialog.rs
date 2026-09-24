@@ -4,6 +4,53 @@ use std::time::Duration;
 
 struct Text;
 
+#[test]
+fn a_modal_scrollbar_captures_drag_without_dismissing_the_dialog() -> Result<(), UiError> {
+    let theme = Theme::light();
+    let mut navigator = Navigator::<u8>::new(theme.page()?);
+    navigator.push_dialog(
+        theme,
+        Dialog::new("A long paragraph. ".repeat(100)).button("OK", 1),
+    )?;
+    navigator.layout(
+        Size {
+            width: 800.0,
+            height: 500.0,
+        },
+        &Text,
+    )?;
+    navigator.advance(Duration::from_secs(1));
+    let thumb = navigator
+        .frame()
+        .commands
+        .iter()
+        .rev()
+        .find_map(|command| match command {
+            DrawCommand::FillRoundedRect { rect, .. } if rect.width == 6.0 => Some(*rect),
+            _ => None,
+        })
+        .expect("long dialog has a scrollbar");
+    let scroll = navigator
+        .active()
+        .pointer_target_at(thumb.center())
+        .unwrap();
+    assert_eq!(navigator.active().scroll_offset(scroll), Some(0.0));
+    assert!(
+        navigator
+            .handle(InputEvent::PointerDown(thumb.center()))
+            .is_none()
+    );
+    let point = Point {
+        x: thumb.x + 30.0,
+        y: thumb.y + 150.0,
+    };
+    assert!(navigator.handle(InputEvent::PointerMove(point)).is_none());
+    assert!(navigator.active().scroll_offset(scroll).unwrap() > 0.0);
+    assert!(navigator.handle(InputEvent::PointerUp(point)).is_none());
+    assert_eq!(navigator.depth(), 2);
+    Ok(())
+}
+
 impl TextMeasurer for Text {
     fn measure_text(&self, text: &str, font_size: f32, max_width: Option<f32>) -> Size {
         let width = text.chars().count() as f32 * font_size * 0.5;

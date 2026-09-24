@@ -5,6 +5,8 @@ use taffy::style::{LengthPercentage, LengthPercentageAuto};
 
 use crate::{Appearance, Theme, Ui, UiError, WidgetId, WidgetSpec};
 
+type DialogContent<Action> = Box<dyn FnOnce(&mut Ui<Action>, WidgetId) -> Result<(), UiError>>;
+
 /// A message dialog with up to three typed actions.
 ///
 /// Build it with [`Navigator::push_dialog`](crate::Navigator::push_dialog).
@@ -16,7 +18,7 @@ pub struct Dialog<Action> {
     buttons: Vec<(String, Action)>,
     cancelable: bool,
     default_button: usize,
-    content: Option<Box<dyn FnOnce(&mut Ui<Action>, WidgetId) -> Result<(), UiError>>>,
+    content: Option<DialogContent<Action>>,
 }
 
 impl<Action> Dialog<Action> {
@@ -121,7 +123,7 @@ fn button<Action: Clone>(
                 focus_background: Some(theme.colors.highlight),
                 foreground: theme.colors.accent,
                 focus_ring: theme.colors.focus,
-                focus_glow: Some(theme.colors.focus_glow),
+                focus_glow: theme.animated_focus.then_some(theme.colors.focus_glow),
                 focus_ring_width: 3.0,
                 corner_radius: 10.0,
                 font_size: 22.0,

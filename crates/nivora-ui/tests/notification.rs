@@ -42,7 +42,9 @@ fn notifications_use_separate_rounded_edge_stacks() -> Result<(), UiError> {
         .commands
         .into_iter()
         .filter_map(|command| match command {
-            DrawCommand::FillRoundedRect { rect, radius, .. } if radius == 14.0 => Some(rect),
+            DrawCommand::FillRoundedRect {
+                rect, radius: 14.0, ..
+            } => Some(rect),
             _ => None,
         })
         .collect();

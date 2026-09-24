@@ -11,6 +11,15 @@ fn render_image(
     pixel: [u8; 4],
     overlay: Option<Color>,
 ) -> Option<[u8; 16]> {
+    render_image_opacity(format, pixel, overlay, 255)
+}
+
+fn render_image_opacity(
+    format: wgpu::TextureFormat,
+    pixel: [u8; 4],
+    overlay: Option<Color>,
+    opacity: u8,
+) -> Option<[u8; 16]> {
     let instance = wgpu::Instance::default();
     let Ok(adapter) =
         pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
@@ -57,6 +66,7 @@ fn render_image(
         asset: "image".into(),
         options: ImageOptions {
             scaling: ImageScaling::Stretch,
+            opacity,
             ..Default::default()
         },
     }];
@@ -139,6 +149,22 @@ fn render_image(
     drop(data);
     readback.unmap();
     Some(first_row)
+}
+
+#[test]
+fn image_opacity_fades_every_pixel_including_full_transparency() {
+    for opacity in [0, 128, 255] {
+        let Some(row) = render_image_opacity(
+            wgpu::TextureFormat::Rgba8Unorm,
+            [255, 0, 0, 255],
+            None,
+            opacity,
+        ) else {
+            return;
+        };
+        assert!((i16::from(row[0]) - i16::from(opacity)).abs() <= 1);
+        assert_eq!(&row[1..4], &[0, 0, 255]);
+    }
 }
 
 #[test]

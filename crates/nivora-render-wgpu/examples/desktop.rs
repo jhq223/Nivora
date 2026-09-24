@@ -1,4 +1,8 @@
-use std::{error::Error, sync::Arc, time::Instant};
+use std::{
+    error::Error,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 #[allow(dead_code, unused_imports)]
 mod common;
@@ -6,18 +10,13 @@ mod common;
 rust_i18n::i18n!("examples/locales", fallback = "en-US");
 
 use common::{
-    DemoAction, component_detail, demo_renderer, detail, home, home_with_state, initialize_locale,
-    settings, settings_with_focus, tr, virtual_list_page, virtual_row, workflow,
-    workflow_with_focus,
+    DemoAction, component_detail, content_detail, demo_renderer, gallery, home, home_with_state,
+    initialize_locale, settings, settings_with_focus, tab_transition_region, tr, virtual_list_page,
+    virtual_row, workflow, workflow_with_focus,
 };
-use nivora_platform::{
-    DesignViewport, ImageBackend, InputEvent, Key, Point, RenderBackend, RgbaImage, Size,
-};
-use nivora_render_wgpu::{WgpuRenderer, WgpuTarget, WgpuUpload};
-use nivora_ui::{
-    Dialog, Dropdown, NavigationEvent, Navigator, NotificationSide, Theme, ThemeVariant,
-    VirtualList,
-};
+use nivora_platform::{DesignViewport, InputEvent, Key, Point, RenderBackend, Size};
+use nivora_render_wgpu::{WgpuRenderer, WgpuTarget};
+use nivora_ui::{Dialog, Dropdown, NavigationEvent, Navigator, Theme, ThemeVariant, VirtualList};
 use winit::{
     application::ApplicationHandler,
     dpi::LogicalSize,
@@ -35,6 +34,7 @@ struct WindowState {
     instance: wgpu::Instance,
     config: wgpu::SurfaceConfiguration,
     last_frame: Instant,
+    animating: bool,
     // The surface must be dropped before its window.
     window: Arc<Window>,
 }
@@ -63,26 +63,7 @@ impl WindowState {
             .ok_or("No compatible surface format")?;
         config.present_mode = wgpu::PresentMode::AutoVsync;
         surface.configure(&device, &config);
-        let mut renderer = demo_renderer(&device, &queue, config.format)?;
-        let mut pixels = Vec::with_capacity(64 * 64 * 4);
-        for y in 0..64 {
-            for x in 0..64 {
-                if (x / 8 + y / 8) % 2 == 0 {
-                    pixels.extend_from_slice(&[86, 195, 255, 255]);
-                } else {
-                    pixels.extend_from_slice(&[28, 56, 91, 192]);
-                }
-            }
-        }
-        ImageBackend::upload_image(
-            &mut renderer,
-            WgpuUpload {
-                device: &device,
-                queue: &queue,
-            },
-            "demo-checker",
-            RgbaImage::new(64, 64, &pixels)?,
-        )?;
+        let renderer = demo_renderer(&device, &queue, config.format)?;
         Ok(Self {
             instance,
             surface,
@@ -91,6 +72,7 @@ impl WindowState {
             config,
             renderer,
             last_frame: Instant::now(),
+            animating: false,
             window,
         })
     }
@@ -117,14 +99,25 @@ impl WindowState {
             return Ok(());
         }
         let now = Instant::now();
-        let animating = navigator.advance(now.duration_since(self.last_frame));
+        // Idle time predates animations started by the event that woke this frame.
+        let delta = if self.animating {
+            now.duration_since(self.last_frame)
+        } else {
+            Duration::ZERO
+        };
+        let animating = navigator.advance(delta);
         self.last_frame = now;
         let viewport = DesignViewport::switch_size(Size {
             width: size.width as f32,
             height: size.height as f32,
         });
         navigator.layout(viewport.logical_size(), &self.renderer)?;
-        if let Some(list) = virtual_list {
+        if navigator.depth() == 1 {
+            navigator.set_screen_transition_region(tab_transition_region(viewport.logical_size()));
+        }
+        if navigator.depth() == 2
+            && let Some(list) = virtual_list
+        {
             list.update(
                 navigator.active_mut(),
                 viewport.logical_size(),
@@ -132,6 +125,9 @@ impl WindowState {
                 |index| virtual_row(theme, index),
             )?;
         }
+        // Layout may start a marquee or reveal a spinner during this frame.
+        let animating = animating | navigator.advance(Duration::ZERO);
+        self.animating = animating;
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame) => frame,
             wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
@@ -174,6 +170,7 @@ impl WindowState {
 
 struct DemoApp {
     theme: Theme,
+    current_tab: DemoAction,
     navigator: Navigator<DemoAction>,
     state: Option<WindowState>,
     cursor: Point,
@@ -190,6 +187,7 @@ impl DemoApp {
         let theme = Theme::light();
         Ok(Self {
             theme,
+            current_tab: DemoAction::Components,
             navigator: Navigator::new(home(theme)?),
             state: None,
             cursor: Point::default(),
@@ -227,7 +225,8 @@ impl DemoApp {
         } else {
             input
         };
-        if let InputEvent::KeyDown(key @ (Key::Up | Key::Down)) = input
+        if self.navigator.depth() == 2
+            && let InputEvent::KeyDown(key @ (Key::Up | Key::Down)) = input
             && let (Some(list), Some(state)) = (&mut self.virtual_list, &self.state)
         {
             let size = state.window.inner_size();
@@ -247,20 +246,27 @@ impl DemoApp {
             }
         }
         let previous_focus = self.navigator.active().focused();
+        let previous_hover = self.navigator.active().hovered();
+        let idle_pointer_move = matches!(input, InputEvent::PointerMove(_))
+            && !self.navigator.active().pointer_active();
         let navigation = self.navigator.handle(input);
-        let focused_tab = if matches!(
-            input,
-            InputEvent::KeyDown(Key::Up | Key::Down | Key::Left | Key::Right)
-        ) && self.navigator.active().focused() != previous_focus
+        if idle_pointer_move && self.navigator.active().hovered() == previous_hover {
+            return Ok(());
+        }
+        let focused_tab = if self.navigator.depth() == 1
+            && matches!(
+                input,
+                InputEvent::KeyDown(Key::Up | Key::Down | Key::Left | Key::Right)
+            )
+            && self.navigator.active().focused() != previous_focus
         {
             self.navigator.active().focused_action().filter(|action| {
                 matches!(
                     action,
                     DemoAction::Components
                         | DemoAction::Start
-                        | DemoAction::About
+                        | DemoAction::Gallery
                         | DemoAction::Settings
-                        | DemoAction::OpenVirtualList
                 )
             })
         } else {
@@ -272,22 +278,38 @@ impl DemoApp {
                 action,
                 DemoAction::Components
                     | DemoAction::Start
-                    | DemoAction::About
                     | DemoAction::Settings
                     | DemoAction::Close
+                    | DemoAction::Gallery
             );
+            let destination = if action == DemoAction::Close {
+                DemoAction::Components
+            } else {
+                action
+            };
+            if page_switch && self.navigator.depth() == 1 && self.current_tab == destination {
+                // Keep the current tree and scroll position. Only control feedback may redraw.
+                if let Some(state) = &self.state {
+                    state.window.request_redraw();
+                }
+                return Ok(());
+            }
+            let previous_size = self.navigator.active().viewport_size();
             let page = match action {
                 DemoAction::Components => Some(self.components_page()?),
+                DemoAction::Gallery => Some(gallery(self.theme, self.notifications)?),
                 DemoAction::Start => Some(self.workflow_page()?),
                 DemoAction::Settings => {
                     Some(settings(self.theme, self.notifications, self.volume)?)
                 }
-                DemoAction::About => {
-                    Some(detail(self.theme, &tr("nav.about"), &tr("feedback.intro"))?)
-                }
                 DemoAction::OpenDetails => {
                     self.navigator
                         .push_screen_animated(component_detail(self.theme)?);
+                    None
+                }
+                DemoAction::OpenContent(index) => {
+                    self.navigator
+                        .push_screen_animated(content_detail(self.theme, index)?);
                     None
                 }
                 DemoAction::OpenVirtualList => {
@@ -313,15 +335,16 @@ impl DemoApp {
                     None
                 }
                 DemoAction::SelectListItem(index) => {
-                    self.navigator.notify(
+                    self.navigator.push_dialog(
                         self.theme,
-                        format!("{} {:05}", tr("list.selected"), index + 1),
-                    );
+                        Dialog::new(format!("{} {:05}", tr("list.item"), index + 1))
+                            .title(tr("list.record_details"))
+                            .button(tr("dialog.close"), DemoAction::DialogCancel),
+                    )?;
                     None
                 }
                 DemoAction::BackPage => {
                     self.navigator.dismiss();
-                    self.virtual_list = None;
                     None
                 }
                 DemoAction::PickTheme => {
@@ -350,12 +373,27 @@ impl DemoApp {
                     self.theme = match variant {
                         ThemeVariant::Light => Theme::light(),
                         ThemeVariant::Dark => Theme::dark(),
-                    };
+                    }
+                    .with_animated_focus(self.theme.animated_focus);
                     Some(settings_with_focus(
                         self.theme,
                         self.notifications,
                         self.volume,
                         Some(DemoAction::PickTheme),
+                    )?)
+                }
+                DemoAction::ToggleAnimatedFocus => {
+                    self.theme.animated_focus = self
+                        .navigator
+                        .active()
+                        .focused()
+                        .and_then(|id| self.navigator.active().checked(id))
+                        .unwrap_or(self.theme.animated_focus);
+                    Some(settings_with_focus(
+                        self.theme,
+                        self.notifications,
+                        self.volume,
+                        Some(DemoAction::ToggleAnimatedFocus),
                     )?)
                 }
                 DemoAction::PickLanguage => {
@@ -384,16 +422,10 @@ impl DemoApp {
                     )?)
                 }
                 DemoAction::ShowToast => {
-                    self.navigator
-                        .notify(self.theme, tr("notification.preview"));
-                    None
-                }
-                DemoAction::ShowToastLeft => {
-                    self.navigator.notify_on(
-                        self.theme,
-                        tr("notification.preview"),
-                        NotificationSide::Left,
-                    );
+                    if self.notifications {
+                        self.navigator
+                            .notify(self.theme, tr("notification.preview"));
+                    }
                     None
                 }
                 DemoAction::ShowDialog => {
@@ -434,11 +466,7 @@ impl DemoApp {
                     )?;
                     None
                 }
-                DemoAction::DialogOk => {
-                    self.navigator.notify(self.theme, tr("feedback.confirmed"));
-                    None
-                }
-                DemoAction::DialogCancel => None,
+                DemoAction::DialogOk | DemoAction::DialogCancel => None,
                 DemoAction::ShowTerms => {
                     self.navigator.push_dialog(
                         self.theme,
@@ -475,19 +503,6 @@ impl DemoApp {
                         .focused()
                         .and_then(|id| self.navigator.active().checked(id))
                         .unwrap_or(self.notifications);
-                    self.navigator.notify_on(
-                        self.theme,
-                        tr(if self.notifications {
-                            "notification.enabled"
-                        } else {
-                            "notification.disabled"
-                        }),
-                        if self.notifications {
-                            nivora_ui::NotificationSide::Right
-                        } else {
-                            nivora_ui::NotificationSide::Left
-                        },
-                    );
                     None
                 }
                 DemoAction::Volume => {
@@ -502,13 +517,25 @@ impl DemoApp {
             };
             if let Some(page) = page {
                 if page_switch {
+                    while self.navigator.depth() > 1 {
+                        self.navigator.pop();
+                    }
                     self.navigator.replace_animated(page);
+                    self.navigator
+                        .set_screen_transition_region(tab_transition_region(previous_size));
+                    self.current_tab = destination;
                 } else {
                     self.navigator.replace(page);
                 }
             }
-        } else if matches!(navigation, Some(NavigationEvent::BackAtRoot)) {
+        } else if matches!(navigation, Some(NavigationEvent::BackAtRoot))
+            && self.current_tab != DemoAction::Components
+        {
+            let size = self.navigator.active().viewport_size();
             self.navigator.replace_animated(self.components_page()?);
+            self.navigator
+                .set_screen_transition_region(tab_transition_region(size));
+            self.current_tab = DemoAction::Components;
         }
         if self.navigator.depth() == 1 {
             self.virtual_list = None;
@@ -560,6 +587,16 @@ impl ApplicationHandler for DemoApp {
             }
             WindowEvent::Resized(_) => {
                 self.state.as_mut().unwrap().resize();
+                Ok(())
+            }
+            WindowEvent::Focused(false) => {
+                self.navigator.active_mut().cancel_pointer();
+                self.state.as_ref().unwrap().window.request_redraw();
+                Ok(())
+            }
+            WindowEvent::CursorLeft { .. } if !self.navigator.active().pointer_active() => {
+                self.navigator.active_mut().cancel_pointer();
+                self.state.as_ref().unwrap().window.request_redraw();
                 Ok(())
             }
             WindowEvent::RedrawRequested => self.state.as_mut().unwrap().draw(
@@ -644,7 +681,196 @@ mod tests {
     }
 
     #[test]
-    fn arrows_switch_tabs_and_language_row_opens_a_dropdown() -> Result<(), Box<dyn Error>> {
+    fn activating_the_current_tab_keeps_the_existing_page() -> Result<(), Box<dyn Error>> {
+        let mut app = DemoApp::new()?;
+        let size = Size {
+            width: 1280.0,
+            height: 720.0,
+        };
+        for (tab, marker) in [
+            (DemoAction::Components, "Kept library"),
+            (DemoAction::Start, "Kept tasks"),
+        ] {
+            if tab == DemoAction::Start {
+                app.handle(InputEvent::KeyDown(Key::Down))?;
+            }
+            app.navigator.layout(size, &FixedText)?;
+            app.navigator.advance(Duration::from_secs(1));
+            assert_eq!(app.current_tab, tab);
+            let id = app.navigator.active().focused().unwrap();
+            assert_eq!(app.navigator.active().focused_action(), Some(tab));
+            app.navigator.active_mut().set_text(id, marker)?;
+            app.navigator.layout(size, &FixedText)?;
+            let point = app.navigator.active().rect(id).unwrap().center();
+            app.handle(InputEvent::PointerDown(point))?;
+            app.handle(InputEvent::PointerUp(point))?;
+            app.handle(InputEvent::KeyDown(Key::Accept))?;
+            assert_eq!(app.navigator.depth(), 1);
+            assert!(app.navigator.frame().commands.iter().any(|c| matches!(c,
+                DrawCommand::Text { text, color, .. } if text == marker && color.a == 255)));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn catalog_requires_button_activation_and_returns_to_the_library() -> Result<(), Box<dyn Error>>
+    {
+        let mut app = DemoApp::new()?;
+        let size = Size {
+            width: 1280.0,
+            height: 720.0,
+        };
+        app.navigator.layout(size, &FixedText)?;
+        let point = app
+            .navigator
+            .frame()
+            .commands
+            .iter()
+            .find_map(|c| match c {
+                DrawCommand::Text { text, bounds, .. } if text == &tr("library.archive") => {
+                    Some(bounds.center())
+                }
+                _ => None,
+            })
+            .expect("explicit browse button");
+        assert!(point.x > 224.0, "catalog entry is outside the sidebar");
+        let button = app.navigator.active().focusable_at(point).unwrap();
+        app.navigator.active_mut().focus(button)?;
+        app.handle(InputEvent::PointerMove(point))?;
+        assert_eq!(app.navigator.depth(), 1);
+        app.handle(InputEvent::KeyDown(Key::Accept))?;
+        assert_eq!(app.navigator.depth(), 2);
+        let list = app.virtual_list.as_mut().expect("catalog list");
+        list.update(app.navigator.active_mut(), size, &FixedText, |i| {
+            virtual_row(app.theme, i)
+        })?;
+        list.scroll_to_index(app.navigator.active_mut(), 400, size, &FixedText, |i| {
+            virtual_row(app.theme, i)
+        })?;
+        let row = list.widget_for(400).unwrap();
+        app.navigator.active_mut().focus(row)?;
+        let offset = app.navigator.active().scroll_offset(list.scroll_widget());
+        app.handle(InputEvent::KeyDown(Key::Accept))?;
+        assert_eq!(app.navigator.depth(), 3);
+        app.navigator.layout(size, &FixedText)?;
+        app.navigator.advance(Duration::from_secs(1));
+        app.handle(InputEvent::KeyDown(Key::Back))?;
+        app.navigator.advance(Duration::from_secs(1));
+        assert_eq!(app.navigator.depth(), 2);
+        assert_eq!(
+            app.navigator
+                .active()
+                .scroll_offset(app.virtual_list.as_ref().unwrap().scroll_widget()),
+            offset
+        );
+        app.handle(InputEvent::KeyDown(Key::Back))?;
+        assert_eq!(app.navigator.depth(), 1);
+        assert!(app.virtual_list.is_none());
+        app.navigator.advance(Duration::from_secs(1));
+        assert!(app.navigator.frame().commands.iter().any(|c| matches!(c,
+            DrawCommand::Text { text, .. } if text == &tr("library.title"))));
+        Ok(())
+    }
+
+    #[test]
+    fn gradient_toggle_applies_immediately_and_survives_theme_and_page_changes()
+    -> Result<(), Box<dyn Error>> {
+        let mut app = DemoApp::new()?;
+        let viewport = Size {
+            width: 1280.0,
+            height: 720.0,
+        };
+        assert!(app.theme.animated_focus);
+        app.navigator.replace(settings_with_focus(
+            app.theme,
+            app.notifications,
+            app.volume,
+            Some(DemoAction::ToggleAnimatedFocus),
+        )?);
+        app.navigator.layout(viewport, &FixedText)?;
+        assert!(app.navigator.advance(Duration::from_secs(1)));
+        assert!(
+            app.navigator
+                .frame()
+                .commands
+                .iter()
+                .any(|c| matches!(c, DrawCommand::FocusRing { .. }))
+        );
+
+        app.handle(InputEvent::KeyDown(Key::Accept))?;
+        app.navigator.layout(viewport, &FixedText)?;
+        assert!(!app.theme.animated_focus);
+        assert!(!app.navigator.advance(Duration::from_secs(1)));
+        assert_eq!(
+            app.navigator.active().focused_action(),
+            Some(DemoAction::ToggleAnimatedFocus)
+        );
+        assert!(
+            !app.navigator
+                .frame()
+                .commands
+                .iter()
+                .any(|c| matches!(c, DrawCommand::FocusRing { .. }))
+        );
+
+        app.navigator.replace(settings_with_focus(
+            app.theme,
+            app.notifications,
+            app.volume,
+            Some(DemoAction::PickTheme),
+        )?);
+        app.navigator.layout(viewport, &FixedText)?;
+        app.handle(InputEvent::KeyDown(Key::Accept))?;
+        app.navigator.layout(viewport, &FixedText)?;
+        app.navigator.advance(Duration::from_secs(1));
+        app.handle(InputEvent::KeyDown(Key::Down))?;
+        app.handle(InputEvent::KeyDown(Key::Accept))?;
+        app.navigator.layout(viewport, &FixedText)?;
+        assert_eq!(app.theme.variant, ThemeVariant::Dark);
+        assert!(!app.theme.animated_focus);
+
+        app.navigator.replace(app.components_page()?);
+        app.navigator.layout(viewport, &FixedText)?;
+        for _ in 0..3 {
+            app.handle(InputEvent::KeyDown(Key::Down))?;
+            app.navigator.layout(viewport, &FixedText)?;
+        }
+        app.handle(InputEvent::KeyDown(Key::Accept))?;
+        app.navigator.layout(viewport, &FixedText)?;
+        let label = tr("settings.animated_focus");
+        let bounds = app
+            .navigator
+            .frame()
+            .commands
+            .iter()
+            .find_map(|c| match c {
+                DrawCommand::Text { bounds, text, .. } if text == &label => Some(*bounds),
+                _ => None,
+            })
+            .expect("gradient setting remains visible");
+        let point = bounds.center();
+        let toggle = app.navigator.active().focusable_at(point).unwrap();
+        assert_eq!(app.navigator.active().checked(toggle), Some(false));
+        app.handle(InputEvent::PointerDown(point))?;
+        app.handle(InputEvent::PointerUp(point))?;
+        app.navigator.layout(viewport, &FixedText)?;
+        assert!(app.theme.animated_focus);
+        // Mouse input hides controller focus; a direction key reveals it again.
+        app.handle(InputEvent::KeyDown(Key::Down))?;
+        assert!(app.navigator.advance(Duration::from_secs(1)));
+        assert!(
+            app.navigator
+                .frame()
+                .commands
+                .iter()
+                .any(|c| matches!(c, DrawCommand::FocusRing { .. }))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn sidebar_focus_switches_tabs_and_language_row_opens_a_dropdown() -> Result<(), Box<dyn Error>>
+    {
         let mut app = DemoApp::new()?;
         let viewport = Size {
             width: 1280.0,
@@ -659,6 +885,11 @@ mod tests {
             app.navigator.active().focused_action(),
             Some(DemoAction::Settings)
         );
+        assert!(app.navigator.frame().commands.iter().any(|c| matches!(c,
+            DrawCommand::Text { text, .. } if text == &tr("nav.settings"))));
+        assert_eq!(app.navigator.depth(), 1);
+        app.handle(InputEvent::KeyDown(Key::Accept))?;
+        app.navigator.layout(viewport, &FixedText)?;
         let label = tr("settings.language");
         let bounds = app
             .navigator

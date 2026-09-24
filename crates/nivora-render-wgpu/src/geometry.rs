@@ -115,6 +115,7 @@ pub(crate) fn append_shape(
     ]);
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn append_radial_glow(
     vertices: &mut Vec<Vertex>,
     rect: Rect,
@@ -241,6 +242,7 @@ pub(crate) fn append_line(
     vertices.extend_from_slice(&[a, b, c, a, c, d]);
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn append_box_shadow(
     vertices: &mut Vec<Vertex>,
     rect: Rect,

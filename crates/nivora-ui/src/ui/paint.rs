@@ -91,6 +91,11 @@ impl<Action: Clone> Ui<Action> {
                 .appearance
                 .focus_background
                 .or(widget.appearance.background)
+        } else if self.hovered == Some(id) {
+            widget
+                .appearance
+                .hover_background
+                .or(widget.appearance.background)
         } else {
             widget.appearance.background
         };
@@ -447,13 +452,14 @@ impl<Action: Clone> Ui<Action> {
             WidgetKind::SelectorCell { detail, .. } => {
                 commands.push(DrawCommand::Text {
                     bounds: Rect {
-                        x: rect.x + rect.width - 316.0,
-                        y: rect.y + 20.0,
-                        width: 300.0,
-                        height: 30.0,
+                        x: rect.x + rect.width * 0.55,
+                        y: rect.y
+                            + ((rect.height - widget.appearance.font_size * 1.25) * 0.5).max(0.0),
+                        width: (rect.width * 0.45 - 16.0).max(0.0),
+                        height: (widget.appearance.font_size * 1.25).min(rect.height),
                     },
                     text: detail.clone(),
-                    font_size: 22.0,
+                    font_size: widget.appearance.font_size,
                     color: widget
                         .appearance
                         .detail_on_color
@@ -641,33 +647,16 @@ impl<Action: Clone> Ui<Action> {
         }
         if clipped {
             commands.push(DrawCommand::PopClip);
-            if let WidgetKind::Scroll { offset_y } = widget.kind
-                && let Some(content) = widget.children.first()
-            {
-                let content_height = self.widgets[content.0].rect.height;
-                if widget.appearance.scroll_indicator
-                    && content_height > rect.height + 1.0
-                    && rect.height >= 48.0
-                {
-                    let track_height = rect.height - 16.0;
-                    let thumb_height =
-                        (track_height * rect.height / content_height).clamp(24.0, track_height);
-                    let travel = track_height - thumb_height;
-                    let progress = (offset_y / (content_height - rect.height)).clamp(0.0, 1.0);
-                    commands.push(DrawCommand::FillRoundedRect {
-                        rect: Rect {
-                            x: rect.x + rect.width - 6.0,
-                            y: rect.y + 8.0 + travel * progress,
-                            width: 3.0,
-                            height: thumb_height,
-                        },
-                        color: Color {
-                            a: 148,
-                            ..widget.appearance.foreground
-                        },
-                        radius: 1.5,
-                    });
-                }
+            if let Some(bar) = self.scrollbar(id) {
+                let dragging = self.scrollbar_drag.is_some_and(|drag| drag.id == id);
+                commands.push(DrawCommand::FillRoundedRect {
+                    rect: bar.thumb,
+                    color: Color {
+                        a: if dragging { 230 } else { 148 },
+                        ..widget.appearance.foreground
+                    },
+                    radius: 3.0,
+                });
             }
         }
     }
@@ -689,11 +678,23 @@ impl<Action: Clone> Ui<Action> {
     }
 
     pub(super) fn scroll_at(&self, point: Point) -> Option<WidgetId> {
-        (0..self.widgets.len()).rev().map(WidgetId).find(|id| {
-            let widget = &self.widgets[id.0];
-            matches!(widget.kind, WidgetKind::Scroll { .. })
-                && self.is_visible_in_tree(*id)
-                && widget.rect.contains(point)
-        })
+        self.scroll_at_in(self.root, point)
+    }
+
+    fn scroll_at_in(&self, id: WidgetId, point: Point) -> Option<WidgetId> {
+        let widget = &self.widgets[id.0];
+        if !widget.visible || !widget.enabled {
+            return None;
+        }
+        let scroll = matches!(widget.kind, WidgetKind::Scroll { .. });
+        if scroll && !widget.rect.contains(point) {
+            return None;
+        }
+        widget
+            .children
+            .iter()
+            .rev()
+            .find_map(|&child| self.scroll_at_in(child, point))
+            .or_else(|| (scroll && widget.rect.contains(point)).then_some(id))
     }
 }

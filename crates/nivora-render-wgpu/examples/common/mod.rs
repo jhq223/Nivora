@@ -9,7 +9,7 @@ pub fn demo_renderer(
     queue: &wgpu::Queue,
     format: wgpu::TextureFormat,
 ) -> Result<WgpuRenderer, Box<dyn Error>> {
-    match std::env::var("NIVORA_FONT") {
+    let mut renderer = match std::env::var("NIVORA_FONT") {
         Ok(path) => Ok(WgpuRenderer::with_body_font(
             device,
             queue,
@@ -17,8 +17,89 @@ pub fn demo_renderer(
             fs::read(path)?,
             std::env::var("NIVORA_FONT_FAMILY")?,
         )),
-        Err(_) => Ok(WgpuRenderer::new(device, queue, format)),
+        Err(_) => {
+            #[cfg(windows)]
+            if let Ok(font) = fs::read("C:/Windows/Fonts/msyh.ttc") {
+                return finish_renderer(
+                    WgpuRenderer::with_body_font(device, queue, format, font, "Microsoft YaHei"),
+                    device,
+                    queue,
+                );
+            }
+            Ok::<_, Box<dyn Error>>(WgpuRenderer::new(device, queue, format))
+        }
+    }?;
+    upload_artwork(&mut renderer, device, queue)?;
+    Ok(renderer)
+}
+
+fn finish_renderer(
+    mut renderer: WgpuRenderer,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+) -> Result<WgpuRenderer, Box<dyn Error>> {
+    upload_artwork(&mut renderer, device, queue)?;
+    Ok(renderer)
+}
+
+fn upload_artwork(
+    renderer: &mut WgpuRenderer,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+) -> Result<(), Box<dyn Error>> {
+    use nivora_platform::{ImageBackend, RgbaImage};
+    use nivora_render_wgpu::WgpuUpload;
+    for (variant, asset) in ["meadow", "nightfall", "dunes"].into_iter().enumerate() {
+        let (sky, far, near, sun): ([u8; 3], [u8; 3], [u8; 3], [u8; 3]) = match variant {
+            0 => (
+                [214, 233, 228],
+                [113, 165, 145],
+                [46, 107, 94],
+                [255, 239, 186],
+            ),
+            1 => ([42, 53, 83], [83, 102, 139], [41, 60, 91], [240, 220, 182]),
+            _ => (
+                [241, 224, 205],
+                [211, 167, 136],
+                [171, 119, 105],
+                [255, 245, 225],
+            ),
+        };
+        let mix = |from: [u8; 3], to: [u8; 3], amount: f32| -> [u8; 3] {
+            std::array::from_fn(|i| {
+                (f32::from(from[i])
+                    + (f32::from(to[i]) - f32::from(from[i])) * amount.clamp(0.0, 1.0))
+                .round() as u8
+            })
+        };
+        let mut pixels = Vec::with_capacity(768 * 320 * 4);
+        for y in 0..320 {
+            for x in 0..768 {
+                let xf = x as f32 * 0.5;
+                let yf = y as f32 * 0.5;
+                let mut color = sky;
+                color = mix(color, sun, (22.25 - (xf - 280.0).hypot(yf - 43.0)) * 2.0);
+                color = mix(
+                    color,
+                    far,
+                    (yf - 98.0 - (xf / 61.0 + variant as f32).sin() * 26.0 + 0.25) * 2.0,
+                );
+                color = mix(
+                    color,
+                    near,
+                    (yf - 130.0 - (xf / 87.0 + 2.1).sin() * 20.0 + 0.25) * 2.0,
+                );
+                pixels.extend_from_slice(&[color[0], color[1], color[2], 255]);
+            }
+        }
+        ImageBackend::upload_image(
+            renderer,
+            WgpuUpload { device, queue },
+            asset,
+            RgbaImage::new(768, 320, &pixels)?,
+        )?;
     }
+    Ok(())
 }
 
 pub fn tr(key: &str) -> String {
@@ -32,16 +113,17 @@ pub fn initialize_locale() {
 }
 
 pub use showcase::{
-    component_detail, detail, home, home_with_state, settings, settings_with_focus, start,
-    virtual_list_page, virtual_row, workflow, workflow_with_focus,
+    component_detail, content_detail, gallery, home, home_with_state, settings,
+    settings_with_focus, start, tab_transition_region, virtual_list_page, virtual_row, workflow,
+    workflow_with_focus,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DemoAction {
     Components,
+    Gallery,
     Start,
     Settings,
-    About,
     ShowDialog,
     ShowThreeDialog,
     ShowCustomDialog,
@@ -51,14 +133,15 @@ pub enum DemoAction {
     Toggle,
     Volume,
     PickTheme,
+    ToggleAnimatedFocus,
     SelectTheme(nivora_ui::ThemeVariant),
     PickLanguage,
     SelectLanguage(u8),
     OpenDetails,
+    OpenContent(usize),
     OpenVirtualList,
     SelectListItem(usize),
     ShowToast,
-    ShowToastLeft,
     AgreementToggle,
     ShowTerms,
     AdvanceProgress,
@@ -72,28 +155,80 @@ mod tests {
     use nivora_ui::{Theme, UiError};
 
     use super::{
-        DemoAction, detail, home, settings, settings_with_focus, start, workflow,
+        DemoAction, gallery, home, settings, settings_with_focus, start, workflow,
         workflow_with_focus,
     };
 
     struct FixedText;
 
     impl TextMeasurer for FixedText {
-        fn measure_text(&self, text: &str, _size: f32, _max_width: Option<f32>) -> Size {
+        fn measure_text(&self, text: &str, size: f32, _max_width: Option<f32>) -> Size {
             Size {
                 width: text.len() as f32 * 8.0,
-                height: 20.0,
+                height: size * 1.25,
             }
         }
+    }
+
+    #[test]
+    fn demo_text_keeps_full_line_boxes_and_notification_preview_has_one_entry()
+    -> Result<(), UiError> {
+        let theme = Theme::light();
+        for mut page in [
+            home(theme)?,
+            gallery(theme, true)?,
+            settings(theme, true, 0.5)?,
+            start(theme)?,
+        ] {
+            page.layout(
+                Size {
+                    width: 1280.0,
+                    height: 720.0,
+                },
+                &FixedText,
+            )?;
+            for command in page.frame().commands {
+                if let DrawCommand::Text {
+                    text,
+                    bounds,
+                    font_size,
+                    ..
+                } = command
+                {
+                    assert!(
+                        bounds.height + 0.05 >= font_size * 1.25,
+                        "clipped line box for {text:?}: {bounds:?}"
+                    );
+                }
+            }
+        }
+        let mut page = gallery(theme, true)?;
+        page.layout(
+            Size {
+                width: 1280.0,
+                height: 720.0,
+            },
+            &FixedText,
+        )?;
+        assert_eq!(
+            page.frame()
+                .commands
+                .iter()
+                .filter(|c| matches!(c,
+            DrawCommand::Text { text, .. } if text == "Send preview"))
+                .count(),
+            1
+        );
+        Ok(())
     }
 
     #[test]
     fn tab_pages_keep_sidebar_content_and_footer_on_screen() -> Result<(), UiError> {
         let theme = Theme::dark();
         let pages = [
-            (home(theme)?, "Controls"),
-            (detail(theme, "Feedback", "Nivora")?, "Feedback"),
-            (start(theme)?, "Journey"),
+            (home(theme)?, "Library"),
+            (gallery(theme, true)?, "Components"),
+            (start(theme)?, "Tasks"),
             (settings(theme, true, 0.5)?, "Settings"),
         ];
         for (mut page, selected_tab) in pages {
@@ -122,7 +257,7 @@ mod tests {
                     DrawCommand::Text { bounds, text, .. } if text == "OK" => Some(bounds),
                     _ => None,
                 });
-                let header_height = 88.0 * viewport.scale();
+                let header_height = 0.0;
                 let footer_height = 73.0 * viewport.scale();
                 assert!(clip.is_some_and(|rect| {
                     rect.x >= 0.0
@@ -207,13 +342,13 @@ mod tests {
             &FixedText,
         )?;
         journey.handle(InputEvent::KeyDown(nivora_platform::Key::Down));
-        assert_eq!(journey.focused_action(), Some(DemoAction::About));
+        assert_eq!(journey.focused_action(), Some(DemoAction::Gallery));
         Ok(())
     }
 
     #[test]
     fn notification_buttons_and_toggle_labels_are_vertically_centered() -> Result<(), UiError> {
-        let mut feedback = detail(Theme::light(), "Feedback", "Nivora")?;
+        let mut feedback = gallery(Theme::light(), true)?;
         feedback.layout(
             Size {
                 width: 1280.0,
@@ -231,7 +366,7 @@ mod tests {
                     text,
                     font_size,
                     ..
-                } if text == "Left notification" => Some((*bounds, *font_size)),
+                } if text == "Send preview" => Some((*bounds, *font_size)),
                 _ => None,
             })
             .expect("left notification button label");
@@ -241,7 +376,7 @@ mod tests {
         let button = feedback.rect(id).unwrap();
         assert!((text.0.y - button.y - (button.height - text.1 * 1.25) * 0.5).abs() < 1.0);
 
-        let mut controls = home(Theme::light())?;
+        let mut controls = settings(Theme::light(), true, 0.5)?;
         controls.layout(
             Size {
                 width: 1280.0,

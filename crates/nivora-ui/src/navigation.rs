@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use nivora_platform::{DrawCommand, Frame, InputEvent, Key, Size, TextMeasurer};
+use nivora_platform::{DrawCommand, Frame, InputEvent, Key, Rect, Size, TextMeasurer};
 
 use crate::notification::{NotificationCenter, NotificationSide};
 use crate::{Dialog, Dropdown, Theme, Ui, UiError, WidgetId};
@@ -48,6 +48,7 @@ struct Entrance {
     progress: f32,
     offset_y: f32,
     duration: Duration,
+    region: Option<Rect>,
 }
 
 impl Entrance {
@@ -58,8 +59,12 @@ impl Entrance {
 
 fn animate_command(command: &mut DrawCommand, opacity: f32, offset_y: f32) {
     match command {
-        DrawCommand::PushClip { rect } | DrawCommand::Image { rect, .. } => {
+        DrawCommand::PushClip { rect } => {
             rect.y += offset_y;
+        }
+        DrawCommand::Image { rect, options, .. } => {
+            rect.y += offset_y;
+            options.opacity = (f32::from(options.opacity) * opacity).round() as u8;
         }
         DrawCommand::FillRect { rect, color }
         | DrawCommand::FillRoundedRect { rect, color, .. }
@@ -92,6 +97,33 @@ fn animate_command(command: &mut DrawCommand, opacity: f32, offset_y: f32) {
         }
         DrawCommand::PopClip => {}
     }
+}
+
+fn moves_in_region(command: &DrawCommand, region: Option<Rect>) -> bool {
+    let bounds = match command {
+        // Keep viewport clips anchored while their contents settle into place.
+        DrawCommand::PushClip { .. } | DrawCommand::PopClip => return false,
+        DrawCommand::Text { bounds, .. } => *bounds,
+        DrawCommand::StrokeLine { from, to, .. } => Rect {
+            x: from.x.min(to.x),
+            y: from.y.min(to.y),
+            width: (to.x - from.x).abs().max(1.0),
+            height: (to.y - from.y).abs().max(1.0),
+        },
+        DrawCommand::FillRect { rect, .. }
+        | DrawCommand::FillRoundedRect { rect, .. }
+        | DrawCommand::StrokeRect { rect, .. }
+        | DrawCommand::StrokeRoundedRect { rect, .. }
+        | DrawCommand::FocusRing { rect, .. }
+        | DrawCommand::BoxShadow { rect, .. }
+        | DrawCommand::Image { rect, .. } => *rect,
+    };
+    region.is_none_or(|region| {
+        bounds.x >= region.x
+            && bounds.x + bounds.width <= region.x + region.width + 0.01
+            && bounds.y < region.y + region.height
+            && bounds.y + bounds.height > region.y
+    })
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -178,13 +210,14 @@ impl<Action: Clone> Navigator<Action> {
         self.push_with_options(ui, PageOptions::default());
     }
 
-    /// Pushes a screen with a brief fade and vertical settle.
+    /// Slides a fully opaque screen into place over 140 ms without drawing old content.
     pub fn push_screen_animated(&mut self, ui: Ui<Action>) {
         self.push_screen(ui);
         self.pages.last_mut().expect("screen was pushed").entrance = Some(Entrance {
             progress: 0.0,
             offset_y: 8.0,
-            duration: Duration::from_millis(180),
+            duration: Duration::from_millis(140),
+            region: None,
         });
     }
 
@@ -207,21 +240,26 @@ impl<Action: Clone> Navigator<Action> {
         self.replace_with_options(ui, PageOptions::default())
     }
 
-    /// Replaces a screen while fading out the previous one.
+    /// Replaces a screen with a 140 ms slide, keeping its content fully opaque.
     pub fn replace_animated(&mut self, ui: Ui<Action>) {
-        let previous = self.replace(ui);
-        self.exiting = Some(ExitingPage {
-            page: Page {
-                ui: previous,
-                translucent: false,
-                mode: PageMode::Screen {
-                    back: BackBehavior::Ignore,
-                },
-                entrance: None,
-                exit_duration: Duration::from_millis(180),
-            },
+        self.replace(ui);
+        self.pages.last_mut().expect("screen exists").entrance = Some(Entrance {
             progress: 0.0,
+            offset_y: 8.0,
+            duration: Duration::from_millis(140),
+            region: None,
         });
+    }
+
+    /// Limits the current screen entrance to this content area, keeping surrounding
+    /// navigation and chrome still. Call after layout; viewport clips stay fixed.
+    pub fn set_screen_transition_region(&mut self, region: Rect) {
+        let page = self.pages.last_mut().expect("root page exists");
+        if matches!(page.mode, PageMode::Screen { .. })
+            && let Some(entrance) = &mut page.entrance
+        {
+            entrance.region = Some(region);
+        }
     }
 
     pub fn replace_with_options(&mut self, mut ui: Ui<Action>, options: PageOptions) -> Ui<Action> {
@@ -308,18 +346,28 @@ impl<Action: Clone> Navigator<Action> {
                 progress: 0.0,
                 offset_y,
                 duration,
+                region: None,
             }),
             exit_duration: duration,
         });
     }
 
-    /// Starts the exit fade and removes the top page from the logical stack.
-    /// The outgoing page remains visible until `advance` finishes its fade.
+    /// Removes the top page. Opaque screens reveal the retained page with an
+    /// entrance; modal and translucent pages remain visible during their exit fade.
     pub fn dismiss(&mut self) -> bool {
         if self.pages.len() <= 1 || self.exiting.is_some() {
             return false;
         }
         let mut page = self.pages.pop().expect("checked above");
+        if matches!(page.mode, PageMode::Screen { .. }) && !page.translucent {
+            self.pages.last_mut().expect("root remains").entrance = Some(Entrance {
+                progress: 0.0,
+                offset_y: -8.0,
+                duration: Duration::from_millis(140),
+                region: None,
+            });
+            return true;
+        }
         page.entrance = None;
         self.exiting = Some(ExitingPage {
             page,
@@ -357,23 +405,24 @@ impl<Action: Clone> Navigator<Action> {
         while first > 0 && self.pages[first].translucent {
             first -= 1;
         }
-        if top > 0
-            && first == top
-            && self.pages[top].entrance.is_some()
-            && matches!(self.pages[top].mode, PageMode::Screen { .. })
-        {
-            first -= 1;
-        }
         let mut frame = Frame::default();
         for page in &self.pages[first..=top] {
             let mut layer = page.ui.frame();
             if let Some(entrance) = &page.entrance {
                 let eased = entrance.eased();
-                if let Some(backdrop) = layer.commands.first_mut() {
+                let opaque_screen =
+                    !page.translucent && matches!(page.mode, PageMode::Screen { .. });
+                if !opaque_screen && let Some(backdrop) = layer.commands.first_mut() {
                     animate_command(backdrop, eased, 0.0);
                 }
                 for command in layer.commands.iter_mut().skip(1) {
-                    animate_command(command, eased, entrance.offset_y * (1.0 - eased));
+                    if opaque_screen {
+                        if moves_in_region(command, entrance.region) {
+                            animate_command(command, 1.0, entrance.offset_y * (1.0 - eased));
+                        }
+                    } else {
+                        animate_command(command, eased, entrance.offset_y * (1.0 - eased));
+                    }
                 }
             }
             frame.size = layer.size;
@@ -439,22 +488,20 @@ impl<Action: Clone> Navigator<Action> {
         {
             match event {
                 InputEvent::PointerDown(point) => {
-                    self.outside_press = self.active().focusable_at(point).is_none();
+                    self.outside_press = self.active().pointer_target_at(point).is_none();
                     if self.outside_press {
                         return None;
                     }
                 }
-                InputEvent::PointerUp(point) => {
-                    if std::mem::take(&mut self.outside_press) {
-                        if cancelable
-                            && dismiss_on_outside_tap
-                            && self.active().focusable_at(point).is_none()
-                        {
-                            self.dismiss();
-                            return Some(NavigationEvent::PagePopped);
-                        }
-                        return None;
+                InputEvent::PointerUp(point) if std::mem::take(&mut self.outside_press) => {
+                    if cancelable
+                        && dismiss_on_outside_tap
+                        && self.active().pointer_target_at(point).is_none()
+                    {
+                        self.dismiss();
+                        return Some(NavigationEvent::PagePopped);
                     }
+                    return None;
                 }
                 _ => {}
             }
@@ -500,6 +547,81 @@ mod tests {
         fn measure_text(&self, _text: &str, _font_size: f32, _max_width: Option<f32>) -> Size {
             Size::default()
         }
+    }
+
+    #[test]
+    fn screen_motion_preserves_opacity_and_keeps_surrounding_navigation_still()
+    -> Result<(), UiError> {
+        let mut incoming = Ui::<u8>::new(Color::rgb(240, 240, 240))?;
+        let style = Style {
+            size: taffy::prelude::Size {
+                width: Dimension::length(100.0),
+                height: Dimension::length(60.0),
+            },
+            ..Style::default()
+        };
+        incoming.insert(
+            incoming.root(),
+            Theme::light().label("Sidebar", 18.0).layout(style.clone()),
+        )?;
+        incoming.insert(
+            incoming.root(),
+            crate::WidgetSpec::image("content").layout(style),
+        )?;
+        let mut navigator = Navigator::new(Ui::new(Color::rgb(0, 0, 0))?);
+        navigator.replace_animated(incoming);
+        navigator.layout(
+            Size {
+                width: 320.0,
+                height: 180.0,
+            },
+            &NoText,
+        )?;
+        navigator.set_screen_transition_region(Rect {
+            x: 100.0,
+            y: 0.0,
+            width: 100.0,
+            height: 180.0,
+        });
+        let sidebar = |frame: &Frame| {
+            frame
+                .commands
+                .iter()
+                .find_map(|command| match command {
+                    DrawCommand::Text {
+                        text,
+                        bounds,
+                        color,
+                        ..
+                    } if text == "Sidebar" => Some((*bounds, *color)),
+                    _ => None,
+                })
+                .expect("sidebar text")
+        };
+        let content = |frame: &Frame| {
+            frame
+                .commands
+                .iter()
+                .find_map(|command| match command {
+                    DrawCommand::Image { rect, options, .. } => Some((*rect, options.opacity)),
+                    _ => None,
+                })
+                .expect("content image")
+        };
+        let resting = navigator.active().frame();
+        let first = navigator.frame();
+        assert_eq!(sidebar(&first), sidebar(&resting));
+        assert_eq!(content(&first).1, 255);
+        assert!(content(&first).0.y > content(&resting).0.y);
+        navigator.advance(Duration::from_millis(70));
+        let middle = navigator.frame();
+        assert_eq!(sidebar(&middle), sidebar(&resting));
+        assert_eq!(content(&middle).1, 255);
+        assert!(content(&middle).0.y < content(&first).0.y);
+        assert!(content(&middle).0.y > content(&resting).0.y);
+        navigator.advance(Duration::from_millis(70));
+        assert_eq!(content(&navigator.frame()), content(&resting));
+        Ok(())
     }
 
     #[test]
@@ -737,52 +859,70 @@ mod tests {
     }
 
     #[test]
-    fn animated_screen_changes_show_both_pages_until_finished() -> Result<(), UiError> {
-        let mut navigator = Navigator::new(Ui::<u8>::new(Color::rgb(10, 20, 30))?);
-        navigator.layout(
-            Size {
-                width: 320.0,
-                height: 180.0,
-            },
-            &NoText,
-        )?;
-        navigator.replace_animated(Ui::new(Color::rgb(40, 50, 60))?);
-        navigator.layout(
-            Size {
-                width: 320.0,
-                height: 180.0,
-            },
-            &NoText,
-        )?;
+    fn screen_transitions_never_overlay_outgoing_content() -> Result<(), UiError> {
+        let make = |name: &str, color| -> Result<Ui<u8>, UiError> {
+            let mut ui = Ui::new(color)?;
+            ui.insert(
+                ui.root(),
+                crate::WidgetSpec::image(name).layout(Style {
+                    size: taffy::prelude::Size {
+                        width: Dimension::length(80.0),
+                        height: Dimension::length(60.0),
+                    },
+                    ..Style::default()
+                }),
+            )?;
+            Ok(ui)
+        };
+        let size = Size {
+            width: 320.0,
+            height: 180.0,
+        };
+        let mut navigator = Navigator::new(make("old", Color::rgb(10, 20, 30))?);
+        navigator.layout(size, &NoText)?;
+        navigator.replace_animated(make("new", Color::rgb(40, 50, 60))?);
+        navigator.layout(size, &NoText)?;
+        for millis in [0, 30, 60, 90] {
+            navigator.advance(Duration::from_millis(millis));
+            let frame = navigator.frame();
+            assert!(
+                !frame
+                    .commands
+                    .iter()
+                    .any(|c| matches!(c, DrawCommand::Image { asset, .. } if asset == "old"))
+            );
+            assert!(
+                matches!(frame.commands.first(), Some(DrawCommand::FillRect { color, .. }) if color.a == 255)
+            );
+        }
+        navigator.push_screen_animated(make("detail", Color::rgb(70, 80, 90))?);
+        navigator.layout(size, &NoText)?;
         let frame = navigator.frame();
-        assert!(frame.commands.iter().any(|command| matches!(
-            command,
-            DrawCommand::FillRect { color, .. } if *color == Color::rgb(10, 20, 30)
-        )));
-        navigator.advance(Duration::from_millis(180));
-        assert!(!navigator.frame().commands.iter().any(|command| matches!(
-            command,
-            DrawCommand::FillRect { color, .. } if *color == Color::rgb(10, 20, 30)
-        )));
-
-        navigator.push_screen_animated(Ui::new(Color::rgb(70, 80, 90))?);
-        navigator.layout(
-            Size {
-                width: 320.0,
-                height: 180.0,
-            },
-            &NoText,
-        )?;
-        let frame = navigator.frame();
-        assert!(frame.commands.iter().any(|command| matches!(
-            command,
-            DrawCommand::FillRect { color, .. } if *color == Color::rgb(40, 50, 60)
-        )));
-        assert!(frame.commands.iter().any(|command| matches!(
-            command,
-            DrawCommand::FillRect { color, .. }
-                if color.r == 70 && color.g == 80 && color.b == 90 && color.a == 0
-        )));
+        assert!(
+            !frame
+                .commands
+                .iter()
+                .any(|c| matches!(c, DrawCommand::Image { asset, .. } if asset == "new"))
+        );
+        assert!(frame.commands.iter().any(|c| matches!(c, DrawCommand::Image { asset, options, .. } if asset == "detail" && options.opacity == 255)));
+        navigator.advance(Duration::from_millis(90));
+        assert!(
+            navigator
+                .frame()
+                .commands
+                .iter()
+                .any(|c| matches!(c, DrawCommand::Image { options, .. } if options.opacity == 255))
+        );
+        assert!(navigator.dismiss());
+        assert!(
+            !navigator
+                .frame()
+                .commands
+                .iter()
+                .any(|c| matches!(c, DrawCommand::Image { asset, .. } if asset == "detail"))
+        );
+        navigator.advance(Duration::from_secs(1));
+        assert!(navigator.frame().commands.iter().any(|c| matches!(c, DrawCommand::Image { asset, options, .. } if asset == "new" && options.opacity == 255)));
         Ok(())
     }
 

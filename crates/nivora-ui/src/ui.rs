@@ -29,9 +29,11 @@ pub struct Ui<Action> {
     widgets: Vec<Widget<Action>>,
     root: WidgetId,
     focused: Option<WidgetId>,
+    hovered: Option<WidgetId>,
     focus_visible: bool,
     pressed: Option<WidgetId>,
     pointer: Option<PointerGesture>,
+    scrollbar_drag: Option<ScrollbarDrag>,
     viewport: Size,
     layout_dirty: bool,
     focus_fade: f32,
@@ -131,6 +133,18 @@ struct PointerGesture {
     dragging: bool,
 }
 
+#[derive(Clone, Copy)]
+struct ScrollbarDrag {
+    id: WidgetId,
+    grab_y: f32,
+}
+
+struct Scrollbar {
+    track: Rect,
+    thumb: Rect,
+    max_offset: f32,
+}
+
 fn themed_slider_track(rect: Rect) -> Rect {
     let label_width = rect.width * 0.28;
     Rect {
@@ -168,12 +182,16 @@ impl<Action: Clone> Ui<Action> {
                 display_text: None,
                 text_wraps: false,
                 full_text_width: 0.0,
+                text_display_size: None,
+                measurements: Default::default(),
             }],
             root: WidgetId(0),
             focused: None,
+            hovered: None,
             focus_visible: true,
             pressed: None,
             pointer: None,
+            scrollbar_drag: None,
             viewport: Size::default(),
             layout_dirty: true,
             focus_fade: 1.0,
@@ -199,6 +217,23 @@ impl<Action: Clone> Ui<Action> {
 
     pub fn focused(&self) -> Option<WidgetId> {
         self.focused
+    }
+
+    pub fn hovered(&self) -> Option<WidgetId> {
+        self.hovered
+    }
+
+    /// Whether a button, scroll view, slider or scrollbar owns a pointer gesture.
+    pub fn pointer_active(&self) -> bool {
+        self.pointer.is_some() || self.scrollbar_drag.is_some()
+    }
+
+    /// Release pointer capture on host focus loss or pointer cancellation.
+    pub fn cancel_pointer(&mut self) {
+        self.pressed = None;
+        self.pointer = None;
+        self.scrollbar_drag = None;
+        self.hovered = None;
     }
 
     /// Returns the action of the focused control without activating it.
@@ -228,6 +263,12 @@ impl<Action: Clone> Ui<Action> {
     /// Returns the interactive widget under a point in logical coordinates.
     pub fn focusable_at(&self, point: Point) -> Option<WidgetId> {
         self.hit_test(self.root, point)
+    }
+
+    /// Includes scrollbar tracks as well as focusable controls.
+    pub fn pointer_target_at(&self, point: Point) -> Option<WidgetId> {
+        self.scrollbar_at(self.root, point)
+            .or_else(|| self.focusable_at(point))
     }
 
     pub fn set_focus_navigation(&mut self, navigation: FocusNavigation) {
@@ -302,6 +343,7 @@ impl<Action: Clone> Ui<Action> {
             && self.widgets.iter().enumerate().any(|(index, widget)| {
                 matches!(&widget.kind, WidgetKind::Spinner { .. })
                     && self.is_visible_in_tree(WidgetId(index))
+                    && self.is_on_screen(WidgetId(index))
             });
         if animated_spinner {
             self.spinner_phase = (self.spinner_phase + seconds).fract();
@@ -320,7 +362,7 @@ impl<Action: Clone> Ui<Action> {
         let rect = widget.rect;
         let (text_width, text_height) = match widget.kind {
             WidgetKind::Toggle { .. } => (rect.width - 78.0, rect.height),
-            WidgetKind::SelectorCell { .. } => (rect.width - 330.0, rect.height),
+            WidgetKind::SelectorCell { .. } => (rect.width * 0.55, rect.height),
             WidgetKind::Choice { .. } => (rect.width - 46.0, rect.height),
             WidgetKind::Checkbox { .. } => (rect.width, rect.height),
             WidgetKind::Slider { .. } if widget.appearance.slider_colors.is_some() => {
@@ -338,10 +380,12 @@ impl<Action: Clone> Ui<Action> {
                 | WidgetKind::SelectorCell { .. }
                 | WidgetKind::Slider { .. }
         );
+        // Preserve a full line box even when an inset exceeds the spare height.
+        let vertical_space = ((text_height - widget.appearance.font_size * 1.25) * 0.5).max(0.0);
         let inset_y = if center_text {
-            ((rect.height - widget.appearance.font_size * 1.25) * 0.5).max(0.0)
+            vertical_space
         } else {
-            widget.appearance.text_inset.y
+            widget.appearance.text_inset.y.max(0.0).min(vertical_space)
         };
         Rect {
             x: rect.x + widget.appearance.text_inset.x,
@@ -384,16 +428,22 @@ impl<Action: Clone> Ui<Action> {
                 continue;
             };
             let bounds = self.text_bounds(id);
+            let display_size = Size {
+                width: bounds.width,
+                height: bounds.height,
+            };
+            if widget.text_display_size == Some(display_size) {
+                continue;
+            }
             let size = widget.appearance.font_size;
             let flow = widget.appearance.text_flow;
-            let full_width = measurer.measure_text(text, size, None).width;
+            let full_width = widget.measure_text(measurer, None).width;
             let wraps = match flow {
                 TextFlow::Wrap => true,
                 TextFlow::SingleLine => false,
                 TextFlow::Auto => {
                     full_width > bounds.width
-                        && measurer.measure_text(text, size, Some(bounds.width)).height
-                            <= bounds.height
+                        && widget.measure_text(measurer, Some(bounds.width)).height <= bounds.height
                 }
             };
             let display_text = if !wraps && full_width > bounds.width && bounds.width > 0.0 {
@@ -404,7 +454,7 @@ impl<Action: Clone> Ui<Action> {
                 let mut low = 0;
                 let mut high = ends.len();
                 while low < high {
-                    let middle = (low + high + 1) / 2;
+                    let middle = (low + high).div_ceil(2);
                     let mut candidate = String::from(&text[..ends[middle - 1]]);
                     candidate.push('…');
                     if measurer.measure_text(&candidate, size, None).width <= bounds.width {
@@ -422,6 +472,7 @@ impl<Action: Clone> Ui<Action> {
             widget.text_wraps = wraps;
             widget.display_text = display_text;
             widget.full_text_width = full_width;
+            widget.text_display_size = Some(display_size);
         }
     }
 
@@ -438,11 +489,40 @@ impl<Action: Clone> Ui<Action> {
             .widgets
             .get_mut(id.0)
             .ok_or(UiError::UnknownWidget(id))?;
+        if widget.style == style {
+            return Ok(());
+        }
         widget.style = style.clone();
         if widget.visible {
             self.tree.set_style(widget.layout_node, style)?;
         }
         self.layout_dirty = true;
+        Ok(())
+    }
+
+    pub fn appearance(&self, id: WidgetId) -> Option<Appearance> {
+        self.widgets.get(id.0).map(|widget| widget.appearance)
+    }
+
+    /// Updates paint styling; text metrics are invalidated only when text geometry changes.
+    pub fn set_appearance(&mut self, id: WidgetId, appearance: Appearance) -> Result<(), UiError> {
+        let widget = self
+            .widgets
+            .get_mut(id.0)
+            .ok_or(UiError::UnknownWidget(id))?;
+        let previous = widget.appearance;
+        let text_changed = previous.font_size != appearance.font_size
+            || previous.font != appearance.font
+            || previous.text_flow != appearance.text_flow
+            || previous.text_inset != appearance.text_inset
+            || previous.text_align != appearance.text_align
+            || previous.slider_colors.is_some() != appearance.slider_colors.is_some();
+        widget.appearance = appearance;
+        if text_changed {
+            widget.invalidate_text();
+            self.tree.mark_dirty(widget.layout_node)?;
+            self.layout_dirty = true;
+        }
         Ok(())
     }
 
@@ -497,6 +577,24 @@ impl<Action: Clone> Ui<Action> {
         self.add(parent, widget.kind, widget.layout, widget.appearance)
     }
 
+    // Virtual lists rotate existing row IDs while retaining their state and measurements.
+    pub(crate) fn reorder_children(
+        &mut self,
+        parent: WidgetId,
+        children: &[WidgetId],
+    ) -> Result<(), UiError> {
+        let nodes: Vec<_> = children
+            .iter()
+            .map(|id| self.widgets[id.0].layout_node)
+            .collect();
+        self.tree
+            .set_children(self.widgets[parent.0].layout_node, &nodes)?;
+        self.widgets[parent.0].children.clear();
+        self.widgets[parent.0].children.extend_from_slice(children);
+        self.layout_dirty = true;
+        Ok(())
+    }
+
     /// Rebinds a leaf widget without changing its `WidgetId` or parent.
     ///
     /// This is useful for recycling the visible rows of a virtual list.
@@ -529,6 +627,7 @@ impl<Action: Clone> Ui<Action> {
         widget.display_text = None;
         widget.text_wraps = false;
         widget.full_text_width = 0.0;
+        widget.invalidate_text();
         self.has_spinner |= matches!(widget.kind, WidgetKind::Spinner { .. });
         if self.pressed == Some(id) {
             self.pressed = None;
@@ -565,7 +664,7 @@ impl<Action: Clone> Ui<Action> {
             .ok_or(UiError::UnknownWidget(parent))?;
         if !matches!(
             parent_widget.kind,
-            WidgetKind::Container | WidgetKind::Scroll { .. }
+            WidgetKind::Container | WidgetKind::Scroll { .. } | WidgetKind::Button { .. }
         ) {
             return Err(UiError::NotContainer(parent));
         }
@@ -601,6 +700,8 @@ impl<Action: Clone> Ui<Action> {
             display_text: None,
             text_wraps: false,
             full_text_width: 0.0,
+            text_display_size: None,
+            measurements: Default::default(),
         });
         self.has_spinner |= spinner;
         self.widgets[id.0].focusable = self.widgets[id.0].kind.action().is_some();
@@ -630,15 +731,17 @@ impl<Action: Clone> Ui<Action> {
             _ => return Ok(()),
         }
         self.tree.mark_dirty(widget.layout_node)?;
+        widget.invalidate_text();
         self.layout_dirty = true;
         Ok(())
     }
 
     /// Recompute layout after the host changes fonts or text measurement rules.
     pub fn invalidate_layout(&mut self) -> Result<(), UiError> {
-        for widget in &self.widgets {
+        for widget in &mut self.widgets {
             if widget.kind.text().is_some() {
                 self.tree.mark_dirty(widget.layout_node)?;
+                widget.invalidate_text();
             }
         }
         self.layout_dirty = true;
@@ -745,10 +848,10 @@ impl<Action: Clone> Ui<Action> {
             .widgets
             .get_mut(id.0)
             .ok_or(UiError::UnknownWidget(id))?;
-        if let WidgetKind::Progress { value: current } = &mut widget.kind {
-            if value.is_finite() {
-                *current = value.clamp(0.0, 1.0);
-            }
+        if let WidgetKind::Progress { value: current } = &mut widget.kind
+            && value.is_finite()
+        {
+            *current = value.clamp(0.0, 1.0);
         }
         Ok(())
     }
@@ -777,6 +880,26 @@ impl<Action: Clone> Ui<Action> {
             current = widget.parent;
         }
         true
+    }
+
+    fn is_on_screen(&self, id: WidgetId) -> bool {
+        let rect = self.widgets[id.0].rect;
+        let mut left = rect.x.max(0.0);
+        let mut top = rect.y.max(0.0);
+        let mut right = (rect.x + rect.width).min(self.viewport.width);
+        let mut bottom = (rect.y + rect.height).min(self.viewport.height);
+        let mut parent = self.widgets[id.0].parent;
+        while let Some(id) = parent {
+            let widget = &self.widgets[id.0];
+            if matches!(widget.kind, WidgetKind::Scroll { .. }) {
+                left = left.max(widget.rect.x);
+                top = top.max(widget.rect.y);
+                right = right.min(widget.rect.x + widget.rect.width);
+                bottom = bottom.min(widget.rect.y + widget.rect.height);
+            }
+            parent = widget.parent;
+        }
+        right > left && bottom > top
     }
 
     fn is_enabled_in_tree(&self, id: WidgetId) -> bool {

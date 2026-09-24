@@ -4,7 +4,7 @@ use nivora_platform::{Key, Size, TextMeasurer};
 use taffy::prelude::{Dimension, FlexDirection, Style};
 use taffy::style::LengthPercentageAuto;
 
-use crate::{Ui, UiError, WidgetId, WidgetKind, WidgetSpec};
+use crate::{Appearance, Ui, UiError, WidgetId, WidgetKind, WidgetSpec};
 
 /// A fixed-height list that keeps only viewport rows and a small overscan pool
 /// in the widget tree.
@@ -37,20 +37,27 @@ impl VirtualList {
         if !valid_dimensions(count, row_height) {
             return Err(UiError::InvalidVirtualList);
         }
+        let foreground = ui.appearance(ui.root()).unwrap_or_default().foreground;
         let scroll = ui.insert(
             parent,
-            WidgetSpec::scroll().update_layout(|style| {
-                style.size.width = Dimension::percent(1.0);
-                style.size.height = Dimension::percent(1.0);
-                style.min_size.height = LengthPercentageAuto::length(0.0);
-                style.flex_grow = 1.0;
-            }),
+            WidgetSpec::scroll()
+                .appearance(Appearance {
+                    foreground,
+                    ..Appearance::default()
+                })
+                .update_layout(|style| {
+                    style.size.width = Dimension::percent(1.0);
+                    style.size.height = Dimension::percent(1.0);
+                    style.min_size.height = LengthPercentageAuto::length(0.0);
+                    style.flex_grow = 1.0;
+                }),
         )?;
         let content = ui.insert(
             scroll,
             WidgetSpec::column().update_layout(|style| {
                 style.size.width = Dimension::percent(1.0);
                 style.size.height = Dimension::auto();
+                style.padding.right = taffy::style::LengthPercentage::length(20.0);
             }),
         )?;
         let before = ui.insert(content, spacer(0.0))?;
@@ -167,6 +174,13 @@ impl VirtualList {
         }
         let old_len = self.slots.len();
         let old_first = self.first;
+        if old_len > 0 && first != old_first {
+            if first > old_first {
+                self.slots.rotate_left((first - old_first) % old_len);
+            } else {
+                self.slots.rotate_right((old_first - first) % old_len);
+            }
+        }
         while self.slots.len() < desired {
             let index = first + self.slots.len();
             let id = ui.insert(
@@ -182,10 +196,15 @@ impl VirtualList {
             } else {
                 ui.set_visible(id, true)?;
                 // New slots already contain their first item.
-                if slot < old_len && (first != old_first || self.dirty) {
+                if slot < old_len
+                    && (self.dirty || index < old_first || index >= old_first + old_len)
+                {
                     ui.replace_leaf(id, fixed_row(checked_item(item(index))?, self.row_height))?;
                 }
             }
+        }
+        if first != old_first {
+            ui.reorder_children(self.rows, &self.slots)?;
         }
         self.first = first;
         self.dirty = false;
@@ -306,6 +325,8 @@ fn fixed_row<Action>(item: WidgetSpec<Action>, height: f32) -> WidgetSpec<Action
     item.update_layout(|style| {
         style.size.width = Dimension::percent(1.0);
         style.size.height = Dimension::length(height);
+        style.min_size.height = LengthPercentageAuto::length(height);
+        style.max_size.height = LengthPercentageAuto::length(height);
         style.flex_shrink = 0.0;
     })
 }

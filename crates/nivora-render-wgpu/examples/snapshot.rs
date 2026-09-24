@@ -7,8 +7,8 @@ mod common;
 rust_i18n::i18n!("examples/locales", fallback = "en-US");
 
 use common::{
-    DemoAction, component_detail, demo_renderer, detail, home, initialize_locale, settings, start,
-    tr, virtual_list_page, virtual_row, workflow,
+    DemoAction, component_detail, content_detail, demo_renderer, gallery, home, initialize_locale,
+    settings, start, tab_transition_region, tr, virtual_list_page, virtual_row, workflow,
 };
 use nivora_platform::{DesignViewport, InputEvent, Key, Point, RenderBackend, Size};
 use nivora_render_wgpu::WgpuTarget;
@@ -67,10 +67,12 @@ fn main() -> Result<(), Box<dyn Error>> {
     });
     let mut virtual_list = None;
     let mut navigator = Navigator::new(match page.as_str() {
-        "home" | "components-bottom" | "dialog" | "dialog2" | "dialog3" | "dialog-custom"
+        "home" | "transition" | "dialog" | "dialog2" | "dialog3" | "dialog-custom"
         | "dialog-long" | "dialog-exit" | "notification" => home(theme)?,
+        "gallery" | "components-bottom" => gallery(theme, true)?,
         "settings" | "settings-slider" | "dropdown" => settings(theme, true, 0.5)?,
-        "details" => component_detail(theme)?,
+        "details" => content_detail(theme, 0)?,
+        "component-details" => component_detail(theme)?,
         "virtual-list" => {
             let (ui, list) = virtual_list_page(theme)?;
             virtual_list = Some(list);
@@ -78,7 +80,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         "start" => start(theme)?,
         "workflow-ready" => workflow(theme, true, 0.5)?,
-        "feedback" => detail(theme, &tr("nav.about"), &tr("feedback.intro"))?,
+        "feedback" => gallery(theme, true)?,
         "spinner" => {
             let mut ui = theme.page::<DemoAction>()?;
             let root = ui.root();
@@ -125,6 +127,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         _ => return Err(format!("unknown page: {page}").into()),
     });
     match page.as_str() {
+        "transition" => navigator.replace_animated(settings(theme, true, 0.5)?),
         "dialog" => navigator.push_dialog(
             theme,
             Dialog::new("Nivora uses Rust widgets and typed actions.")
@@ -166,32 +169,46 @@ fn main() -> Result<(), Box<dyn Error>> {
             theme,
             Dialog::new("Close this dialog?").button("OK", DemoAction::DialogOk),
         )?,
-        "dropdown" => navigator.push_dropdown(
-            theme,
-            Dropdown::new()
-                .option(
-                    tr("settings.theme_light"),
-                    DemoAction::SelectTheme(nivora_ui::ThemeVariant::Light),
-                )
-                .option(
-                    tr("settings.theme_dark"),
-                    DemoAction::SelectTheme(nivora_ui::ThemeVariant::Dark),
-                )
-                .selected(0)
-                .anchored_at(
-                    nivora_platform::Rect {
-                        x: 470.0,
-                        y: 280.0,
-                        width: 750.0,
-                        height: 70.0,
-                    },
-                    viewport.logical_size(),
-                ),
-        )?,
+        "dropdown" => {
+            navigator.layout(viewport.logical_size(), &renderer)?;
+            let label = tr("settings.theme");
+            let point = navigator
+                .frame()
+                .commands
+                .iter()
+                .find_map(|command| match command {
+                    nivora_platform::DrawCommand::Text { bounds, text, .. } if text == &label => {
+                        Some(bounds.center())
+                    }
+                    _ => None,
+                })
+                .expect("theme selector is visible");
+            let anchor = navigator
+                .active()
+                .focusable_at(point)
+                .expect("theme selector is interactive");
+            navigator.push_dropdown_at(
+                theme,
+                anchor,
+                Dropdown::new()
+                    .option(
+                        tr("settings.theme_light"),
+                        DemoAction::SelectTheme(nivora_ui::ThemeVariant::Light),
+                    )
+                    .option(
+                        tr("settings.theme_dark"),
+                        DemoAction::SelectTheme(nivora_ui::ThemeVariant::Dark),
+                    )
+                    .selected(usize::from(theme.variant == nivora_ui::ThemeVariant::Dark)),
+            )?;
+        }
         "notification" => navigator.notify(theme, tr("notification.enabled")),
         _ => {}
     }
     navigator.layout(viewport.logical_size(), &renderer)?;
+    if page == "transition" {
+        navigator.set_screen_transition_region(tab_transition_region(viewport.logical_size()));
+    }
     if let Some(list) = &mut virtual_list {
         list.update(
             navigator.active_mut(),
@@ -204,7 +221,18 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     }
     if page == "settings-slider" {
-        let point = Point { x: 850.0, y: 575.0 };
+        let label = tr("home.volume");
+        let point = navigator
+            .frame()
+            .commands
+            .iter()
+            .find_map(|command| match command {
+                nivora_platform::DrawCommand::Text { bounds, text, .. } if text == &label => {
+                    Some(bounds.center())
+                }
+                _ => None,
+            })
+            .expect("volume slider is visible");
         navigator.handle(InputEvent::PointerDown(point));
         navigator.handle(InputEvent::PointerUp(point));
         navigator.handle(InputEvent::KeyDown(Key::Right));
@@ -216,6 +244,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         });
     }
     match page.as_str() {
+        "transition" => {
+            let millis = std::env::var("NIVORA_TRANSITION_MS")
+                .unwrap_or_else(|_| "90".into())
+                .parse()?;
+            navigator.advance(Duration::from_millis(millis));
+        }
         "dialog-exit" => {
             navigator.advance(Duration::from_millis(200));
             navigator.handle(InputEvent::KeyDown(Key::Back));

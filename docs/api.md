@@ -72,6 +72,8 @@ fn settings_page(theme: Theme) -> Result<(Ui<Action>, WidgetId, WidgetId), UiErr
 
 Buttons have `Primary`, `Secondary`, and `Text` roles through `ButtonStyle`. `Theme::button` uses the secondary role. `Theme::choice` represents a circular, single-selection option; `Dropdown` assembles such options into a menu.
 
+Buttons can contain layout containers, images, and labels to form a clickable card. Insert these passive children under the button's ID; clicks on their content activate the enclosing button.
+
 ## 2. Read and update state
 
 `Ui` stores the current value of each stateful widget. Read it after handling an action, or set it when application state changes:
@@ -94,6 +96,10 @@ ui.set_slider_value(volume, 0.75)?;
 
 Slider and progress values use the inclusive range `0.0..=1.0`. Focus, visibility, enabled state, text, and layout can be updated with `focus`, `set_visible`, `set_enabled`, `set_text`, and `set_style`. Text and layout changes invalidate cached layout automatically. Call `invalidate_layout` when the host replaces its font or text measurement rules.
 
+Read styling with `Ui::appearance` and change it with `set_appearance`. Color-only changes preserve measured text; changes to text geometry invalidate it. Each widget retains a bounded cache of measurements at different widths, so updating one label does not remeasure unchanged labels.
+
+Visible scrollbars support thumb dragging and track clicks. `scroll_offset` reads a container's position; `set_scroll_offset` clamps an absolute position to its laid-out content. Call `cancel_pointer` when the host loses pointer capture or window focus.
+
 ### Large lists
 
 `VirtualList` mounts only the rows near a scroll viewport. It accepts ordinary leaf `WidgetSpec` values, so each row can use a theme helper and a typed action. All rows must have the same logical height:
@@ -110,6 +116,8 @@ list.update(&mut ui, viewport, &renderer, |index| {
 ~~~
 
 Call `update` after scrolling or resizing; it skips item construction while the mounted window is unchanged. `scroll_to_index` reveals an item programmatically. Route Up/Down through `move_focus` before the page's normal `Ui::handle` call so controller focus can cross a window boundary. Call `invalidate` after changing item data, or `set_item_count` when its length changes, then call `update`. `mounted_range` and `widget_for` expose the current item-to-widget mapping. Keep application state keyed by item index or a stable data ID, since a slot's `WidgetId` is reused for different items.
+
+Rows that remain mounted retain their widgets and measurements; only entering rows are rebound during scrolling. The list reserves a gutter for its scrollbar. A virtual row is still a leaf widget, so composite button cards belong in ordinary layout containers.
 
 ## 3. Navigate and show overlays
 
@@ -139,6 +147,8 @@ navigator.push_dropdown(Theme::light(), menu)?;
 ~~~
 
 A dialog supports zero to three buttons. A zero-button dialog must remain cancelable. `Dialog::content` accepts a closure that inserts normal widgets between the message and action row. `push_dropdown_at(theme, anchor_id, menu)` positions a menu beside an already laid-out widget; call `Navigator::layout` before using that anchor. A cancelable dropdown closes on Back or an outside tap.
+
+Animated opaque screens slide into place over 140 ms at full opacity; outgoing content is removed from the display list immediately. Call `set_screen_transition_region(rect)` after layout to move only the content area, keeping navigation and viewport clips fixed. Returning reveals the retained page without overlapping old text or images. The demo preserves the current tab when it is activated again. Modal overlays still fade over their underlying page. `ImageOptions::opacity` applies to uploaded images and missing-image placeholders in both backends (0–255, default 255); use `..Default::default()` when constructing image options.
 
 Only the top page receives input. `Navigator::handle` returns `NavigationEvent::Action(action)`, `PagePopped`, or `BackAtRoot`. `dismiss` starts an exit animation; `pop` removes a page immediately. `notify` and `notify_on` show timed, noninteractive messages; `NotificationSide` selects the left or right stack.
 
@@ -190,6 +200,8 @@ let theme = base.with_palette(colors);
 ~~~
 
 The host stores the selected theme and application state. Rebuild a page with the new `Theme` when switching themes; restore values through the `Ui` setters or the page builder's inputs.
+
+Both themes enable the animated gradient focus ring by default. `Theme::light().with_animated_focus(false)` opts into a static focus outline. Rebuild existing themed controls to apply a changed preference. The desktop Settings page exposes this switch and preserves it when changing palettes; it does not disable page transitions, spinners, or other control feedback.
 
 `ControllerLayout` supports `Switch`, `Xbox`, and `PlayStation`. Its `navigation_key` maps physical face buttons to logical `Key::Accept` / `Key::Back`. `Hint::controller` and `Hint::localized` create footer prompts. `HintSide` controls left/right placement; `on_activate` makes a hint touchable.
 
