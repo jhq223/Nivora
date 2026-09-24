@@ -253,4 +253,4 @@ The renderer clears the currently bound framebuffer to black and changes viewpor
 
 Construction and layout methods return `UiError` for invalid widget IDs, invalid parents, scroll content violations, invalid modal configuration, and Taffy layout failures. `RgbaImage::new` returns `ImageDataError`; the wgpu image uploader returns `ImageUploadError`, while the GLES2 backend returns `Gles2Error` for GL resource, shader, size, or upload failures. Hosts should propagate or handle these at the page-building and asset-loading boundary.
 
-For working host code, read [desktop.rs](../crates/nivora-render-wgpu/examples/desktop.rs) and [snapshot.rs](../crates/nivora-render-wgpu/examples/snapshot.rs). The [architecture notes](architecture.md) describe ownership and performance boundaries.
+For working host code, read [desktop.rs](../crates/nivora-render-wgpu/examples/desktop.rs) and [snapshot.rs](../crates/nivora-render-wgpu/examples/snapshot.rs).

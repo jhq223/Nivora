@@ -1,6 +1,6 @@
 # Nivora
 
-[简体中文](README.zh-CN.md) · [API guide](docs/api.md) · [Architecture](docs/architecture.md)
+[简体中文](README.zh-CN.md) · [API guide](docs/api.md)
 
 Nivora is a Rust UI toolkit for applications controlled by a gamepad, touch, or a mouse. It keeps a widget tree for layout and state, then produces a display list that a graphics backend can render. The UI layer does not own a window or graphics context.
 

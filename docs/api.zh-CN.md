@@ -251,4 +251,4 @@ unsafe { renderer.destroy(&gl) };
 
 控件构建和布局使用 `UiError` 报告无效 ID、错误的父容器、滚动内容限制、弹窗配置错误和 Taffy 布局错误。`RgbaImage::new` 返回 `ImageDataError`；wgpu 图片上传返回 `ImageUploadError`，GLES2 后端以 `Gles2Error` 报告 GL 资源、着色器、尺寸或上传错误。宿主应在页面构建和资源加载边界处理这些错误。
 
-完整宿主示例见 [desktop.rs](../crates/nivora-render-wgpu/examples/desktop.rs)，离屏渲染见 [snapshot.rs](../crates/nivora-render-wgpu/examples/snapshot.rs)，模块分层与性能边界见[架构说明](architecture.md)。
+完整宿主示例见 [desktop.rs](../crates/nivora-render-wgpu/examples/desktop.rs)，离屏渲染见 [snapshot.rs](../crates/nivora-render-wgpu/examples/snapshot.rs)。

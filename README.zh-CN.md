@@ -1,6 +1,6 @@
 # Nivora
 
-[English](README.md) · [API 文档](docs/api.zh-CN.md) · [架构说明](docs/architecture.md)
+[English](README.md) · [API 文档](docs/api.zh-CN.md)
 
 Nivora 是一个面向手柄、触摸和鼠标输入的 Rust UI 库。它维护控件树，用于布局和状态更新，再生成由渲染后端消费的显示列表。窗口、图形上下文和设备输入由宿主应用管理。
 
