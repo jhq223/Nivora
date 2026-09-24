@@ -34,6 +34,7 @@ enum Action {
     SelectDark,
     NotificationsChanged,
     VolumeChanged,
+    OpenRecord(usize),
 }
 
 fn settings_page(theme: Theme) -> Result<(Ui<Action>, WidgetId, WidgetId), UiError> {
@@ -91,6 +92,23 @@ ui.set_slider_value(volume, 0.75)?;
 | Progress bar | `progress_value` | `set_progress_value` |
 
 Slider and progress values use the inclusive range `0.0..=1.0`. Focus, visibility, enabled state, text, and layout can be updated with `focus`, `set_visible`, `set_enabled`, `set_text`, and `set_style`. Text and layout changes invalidate cached layout automatically. Call `invalidate_layout` when the host replaces its font or text measurement rules.
+
+### Large lists
+
+`VirtualList` mounts only the rows near a scroll viewport. It accepts ordinary leaf `WidgetSpec` values, so each row can use a theme helper and a typed action. All rows must have the same logical height:
+
+~~~rust,ignore
+let mut list = VirtualList::new(&mut ui, column, 50_000, 72.0)?;
+list.update(&mut ui, viewport, &renderer, |index| {
+    theme.selector_cell(
+        format!("Record {}", index + 1),
+        "Open",
+        Action::OpenRecord(index),
+    )
+})?;
+~~~
+
+Call `update` after scrolling or resizing; it skips item construction while the mounted window is unchanged. `scroll_to_index` reveals an item programmatically. Route Up/Down through `move_focus` before the page's normal `Ui::handle` call so controller focus can cross a window boundary. Call `invalidate` after changing item data, or `set_item_count` when its length changes, then call `update`. `mounted_range` and `widget_for` expose the current item-to-widget mapping. Keep application state keyed by item index or a stable data ID, since a slot's `WidgetId` is reused for different items.
 
 ## 3. Navigate and show overlays
 

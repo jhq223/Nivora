@@ -497,6 +497,61 @@ impl<Action: Clone> Ui<Action> {
         self.add(parent, widget.kind, widget.layout, widget.appearance)
     }
 
+    /// Rebinds a leaf widget without changing its `WidgetId` or parent.
+    ///
+    /// This is useful for recycling the visible rows of a virtual list.
+    /// Containers, scroll views, and widgets with children cannot be replaced.
+    pub fn replace_leaf(&mut self, id: WidgetId, spec: WidgetSpec<Action>) -> Result<(), UiError> {
+        let widget = self.widgets.get(id.0).ok_or(UiError::UnknownWidget(id))?;
+        if !widget.children.is_empty()
+            || matches!(
+                widget.kind,
+                WidgetKind::Container | WidgetKind::Scroll { .. }
+            )
+            || matches!(spec.kind, WidgetKind::Container | WidgetKind::Scroll { .. })
+        {
+            return Err(UiError::NotLeaf(id));
+        }
+        let node = widget.layout_node;
+        let visible = widget.visible;
+        self.tree
+            .set_node_context(node, spec.kind.text().map(|_| id))?;
+        let mut tree_style = spec.layout.clone();
+        if !visible {
+            tree_style.display = Display::None;
+        }
+        self.tree.set_style(node, tree_style)?;
+        let widget = &mut self.widgets[id.0];
+        widget.kind = spec.kind;
+        widget.style = spec.layout;
+        widget.appearance = spec.appearance;
+        widget.focusable = widget.kind.action().is_some();
+        widget.display_text = None;
+        widget.text_wraps = false;
+        widget.full_text_width = 0.0;
+        self.has_spinner |= matches!(widget.kind, WidgetKind::Spinner { .. });
+        if self.pressed == Some(id) {
+            self.pressed = None;
+        }
+        if self
+            .click_motion
+            .as_ref()
+            .is_some_and(|motion| motion.id == id)
+        {
+            self.click_motion = None;
+        }
+        if self
+            .toggle_motion
+            .as_ref()
+            .is_some_and(|motion| motion.id == id)
+        {
+            self.toggle_motion = None;
+        }
+        self.layout_dirty = true;
+        self.repair_focus();
+        Ok(())
+    }
+
     pub fn add(
         &mut self,
         parent: WidgetId,

@@ -31,6 +31,7 @@ mod notification;
 mod screen;
 mod theme;
 mod ui;
+mod virtual_list;
 mod widget;
 
 pub use dialog::Dialog;
@@ -44,6 +45,7 @@ pub use notification::NotificationSide;
 pub use screen::{ControllerButton, ControllerLayout, Hint, HintSide, ScreenFrame};
 pub use theme::{ButtonStyle, Palette, Theme, ThemeVariant};
 pub use ui::{FocusNavigation, Ui};
+pub use virtual_list::VirtualList;
 pub use widget::{
     Appearance, SliderColors, SpinnerSize, TextFlow, UiError, WidgetId, WidgetKind, WidgetSpec,
 };

@@ -8,7 +8,7 @@ rust_i18n::i18n!("examples/locales", fallback = "en-US");
 
 use common::{
     DemoAction, component_detail, demo_renderer, detail, home, initialize_locale, settings, start,
-    tr, workflow,
+    tr, virtual_list_page, virtual_row, workflow,
 };
 use nivora_platform::{DesignViewport, InputEvent, Key, Point, RenderBackend, Size};
 use nivora_render_wgpu::WgpuTarget;
@@ -65,11 +65,17 @@ fn main() -> Result<(), Box<dyn Error>> {
         width: width as f32,
         height: height as f32,
     });
+    let mut virtual_list = None;
     let mut navigator = Navigator::new(match page.as_str() {
         "home" | "components-bottom" | "dialog" | "dialog2" | "dialog3" | "dialog-custom"
         | "dialog-long" | "dialog-exit" | "notification" => home(theme)?,
         "settings" | "settings-slider" | "dropdown" => settings(theme, true, 0.5)?,
         "details" => component_detail(theme)?,
+        "virtual-list" => {
+            let (ui, list) = virtual_list_page(theme)?;
+            virtual_list = Some(list);
+            ui
+        }
         "start" => start(theme)?,
         "workflow-ready" => workflow(theme, true, 0.5)?,
         "feedback" => detail(theme, &tr("nav.about"), &tr("feedback.intro"))?,
@@ -186,6 +192,17 @@ fn main() -> Result<(), Box<dyn Error>> {
         _ => {}
     }
     navigator.layout(viewport.logical_size(), &renderer)?;
+    if let Some(list) = &mut virtual_list {
+        list.update(
+            navigator.active_mut(),
+            viewport.logical_size(),
+            &renderer,
+            |index| virtual_row(theme, index),
+        )?;
+        if let Some(first) = list.widget_for(0) {
+            navigator.active_mut().focus(first)?;
+        }
+    }
     if page == "settings-slider" {
         let point = Point { x: 850.0, y: 575.0 };
         navigator.handle(InputEvent::PointerDown(point));

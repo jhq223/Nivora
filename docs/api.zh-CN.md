@@ -34,6 +34,7 @@ enum Action {
     SelectDark,
     NotificationsChanged,
     VolumeChanged,
+    OpenRecord(usize),
 }
 
 fn settings_page(theme: Theme) -> Result<(Ui<Action>, WidgetId, WidgetId), UiError> {
@@ -89,6 +90,23 @@ ui.set_slider_value(volume, 0.75)?;
 | 进度条 | `progress_value` | `set_progress_value` |
 
 滑块和进度条使用 `0.0..=1.0`。`focus`、`set_visible`、`set_enabled`、`set_text`、`set_style` 分别处理焦点、可见性、启用状态、文字和布局。修改文字或布局会自动使缓存布局失效。宿主更换字体或测量规则后，应调用 `invalidate_layout`。
+
+### 大型列表
+
+`VirtualList` 只挂载滚动视口附近的条目。条目由普通的叶子 `WidgetSpec` 构成，可以使用主题方法和类型化动作。当前要求所有行的逻辑高度相同：
+
+~~~rust,ignore
+let mut list = VirtualList::new(&mut ui, column, 50_000, 72.0)?;
+list.update(&mut ui, viewport, &renderer, |index| {
+    theme.selector_cell(
+        format!("记录 {}", index + 1),
+        "打开",
+        Action::OpenRecord(index),
+    )
+})?;
+~~~
+
+滚动或缩放后调用 `update`；可见窗口没有变化时，它不会重新构建条目。`scroll_to_index` 可在代码中滚动到指定条目。把 Up/Down 先交给 `move_focus`，再按需交给普通的 `Ui::handle`，以便手柄焦点跨过当前挂载窗口。条目数据改变后调用 `invalidate`；条目数量改变时调用 `set_item_count`，随后再调用 `update`。`mounted_range` 和 `widget_for` 可查询当前索引与控件的对应关系。应用状态应使用条目索引或稳定数据 ID，因为槽位的 `WidgetId` 会被复用。
 
 ## 3. 导航、弹窗和通知
 

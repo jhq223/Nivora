@@ -4,7 +4,7 @@ use nivora_ui::{
     HintSide, LayoutDimension as Dimension, LayoutLengthPercentage as Length,
     LayoutLengthPercentageAuto as LengthAuto, LayoutRect as Rect, LayoutSize as Size,
     LayoutStyle as Style, Localizer, ScreenFrame, SpinnerSize, Theme, ThemeVariant, Ui, UiError,
-    WidgetId, WidgetSpec,
+    VirtualList, WidgetId, WidgetSpec,
 };
 
 use super::{DemoAction, tr};
@@ -91,6 +91,7 @@ fn tab_page(
         (tr("nav.images"), DemoAction::Start),
         (tr("nav.about"), DemoAction::About),
         (tr("nav.settings"), DemoAction::Settings),
+        (tr("list.title"), DemoAction::OpenVirtualList),
     ] {
         let id = screen.ui_mut().insert(
             sidebar_content,
@@ -306,6 +307,69 @@ pub fn home_with_state(theme: Theme, notifications: bool) -> Result<Ui<DemoActio
             .layout(width(54.0)),
     )?;
     Ok(screen.into_ui())
+}
+
+pub const VIRTUAL_LIST_LEN: usize = 50_000;
+
+pub fn virtual_row(theme: Theme, index: usize) -> WidgetSpec<DemoAction> {
+    theme.selector_cell(
+        format!("{} {:05}", tr("list.item"), index + 1),
+        tr("list.open_item"),
+        DemoAction::SelectListItem(index),
+    )
+}
+
+pub fn virtual_list_page(theme: Theme) -> Result<(Ui<DemoAction>, VirtualList), UiError> {
+    let mut screen = ScreenFrame::new(theme, tr("list.title"))?;
+    screen.set_subtitle(tr("list.subtitle"))?;
+    let content = screen.content();
+    screen.ui_mut().insert(
+        content,
+        theme
+            .label(tr("list.description"), 20.0)
+            .update_layout(|style| {
+                style.size.width = Dimension::percent(1.0);
+                style.size.height = Dimension::length(64.0);
+                style.flex_shrink = 0.0;
+            })
+            .update_appearance(|appearance| {
+                appearance.text_inset.x = 80.0;
+                appearance.text_inset.y = 10.0;
+                appearance.foreground = theme.colors.muted_text;
+            }),
+    )?;
+    let list_parent = screen.ui_mut().insert(
+        content,
+        WidgetSpec::column().update_layout(|style| {
+            style.size.width = Dimension::percent(1.0);
+            style.flex_grow = 1.0;
+            style.min_size.height = LengthAuto::length(0.0);
+            style.padding.left = Length::length(80.0);
+            style.padding.right = Length::length(80.0);
+            style.padding.bottom = Length::length(16.0);
+        }),
+    )?;
+    let list = VirtualList::new(screen.ui_mut(), list_parent, VIRTUAL_LIST_LEN, 72.0)?;
+    let controller_layout = ControllerLayout::from_name(
+        &std::env::var("NIVORA_CONTROLLER_LAYOUT").unwrap_or_else(|_| "switch".into()),
+    );
+    screen.add_hint(
+        Hint::localized(
+            controller_layout,
+            ControllerButton::Back,
+            "hint.back",
+            &localizer(),
+        )
+        .on_activate(DemoAction::BackPage)
+        .side(HintSide::Left),
+    )?;
+    screen.add_hint(Hint::localized(
+        controller_layout,
+        ControllerButton::Accept,
+        "hint.ok",
+        &localizer(),
+    ))?;
+    Ok((screen.into_ui(), list))
 }
 
 /// A detail screen assembled directly from layout nodes and controls.

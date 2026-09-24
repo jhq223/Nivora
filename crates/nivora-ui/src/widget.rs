@@ -412,8 +412,11 @@ impl Default for Appearance {
 pub enum UiError {
     UnknownWidget(WidgetId),
     NotContainer(WidgetId),
+    NotLeaf(WidgetId),
     ScrollAlreadyHasContent(WidgetId),
     NotFocusable(WidgetId),
+    InvalidVirtualList,
+    InvalidVirtualListItem,
     TooManyDialogButtons,
     UncancelableDialogWithoutButtons,
     SelectionIndexOutOfBounds { selected: usize, len: usize },
@@ -426,10 +429,18 @@ impl std::fmt::Display for UiError {
         match self {
             Self::UnknownWidget(id) => write!(f, "unknown widget {}", id.0),
             Self::NotContainer(id) => write!(f, "widget {} is not a container", id.0),
+            Self::NotLeaf(id) => write!(f, "widget {} is not a replaceable leaf", id.0),
             Self::ScrollAlreadyHasContent(id) => {
                 write!(f, "scroll widget {} already has content", id.0)
             }
             Self::NotFocusable(id) => write!(f, "widget {} cannot receive focus", id.0),
+            Self::InvalidVirtualList => {
+                write!(
+                    f,
+                    "virtual list requires a positive finite row height and representable extent"
+                )
+            }
+            Self::InvalidVirtualListItem => write!(f, "virtual list items must be leaf widgets"),
             Self::TooManyDialogButtons => write!(f, "a dialog supports at most three buttons"),
             Self::UncancelableDialogWithoutButtons => {
                 write!(f, "a dialog without buttons must be cancelable")

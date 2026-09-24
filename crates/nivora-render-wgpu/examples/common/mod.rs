@@ -33,7 +33,7 @@ pub fn initialize_locale() {
 
 pub use showcase::{
     component_detail, detail, home, home_with_state, settings, settings_with_focus, start,
-    workflow, workflow_with_focus,
+    virtual_list_page, virtual_row, workflow, workflow_with_focus,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,6 +55,8 @@ pub enum DemoAction {
     PickLanguage,
     SelectLanguage(u8),
     OpenDetails,
+    OpenVirtualList,
+    SelectListItem(usize),
     ShowToast,
     ShowToastLeft,
     AgreementToggle,

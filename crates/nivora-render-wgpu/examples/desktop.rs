@@ -7,7 +7,8 @@ rust_i18n::i18n!("examples/locales", fallback = "en-US");
 
 use common::{
     DemoAction, component_detail, demo_renderer, detail, home, home_with_state, initialize_locale,
-    settings, settings_with_focus, tr, workflow, workflow_with_focus,
+    settings, settings_with_focus, tr, virtual_list_page, virtual_row, workflow,
+    workflow_with_focus,
 };
 use nivora_platform::{
     DesignViewport, ImageBackend, InputEvent, Key, Point, RenderBackend, RgbaImage, Size,
@@ -15,6 +16,7 @@ use nivora_platform::{
 use nivora_render_wgpu::{WgpuRenderer, WgpuTarget, WgpuUpload};
 use nivora_ui::{
     Dialog, Dropdown, NavigationEvent, Navigator, NotificationSide, Theme, ThemeVariant,
+    VirtualList,
 };
 use winit::{
     application::ApplicationHandler,
@@ -104,7 +106,12 @@ impl WindowState {
         self.window.request_redraw();
     }
 
-    fn draw(&mut self, navigator: &mut Navigator<DemoAction>) -> Result<(), Box<dyn Error>> {
+    fn draw(
+        &mut self,
+        navigator: &mut Navigator<DemoAction>,
+        virtual_list: &mut Option<VirtualList>,
+        theme: Theme,
+    ) -> Result<(), Box<dyn Error>> {
         let size = self.window.inner_size();
         if size.width == 0 || size.height == 0 {
             return Ok(());
@@ -117,6 +124,14 @@ impl WindowState {
             height: size.height as f32,
         });
         navigator.layout(viewport.logical_size(), &self.renderer)?;
+        if let Some(list) = virtual_list {
+            list.update(
+                navigator.active_mut(),
+                viewport.logical_size(),
+                &self.renderer,
+                |index| virtual_row(theme, index),
+            )?;
+        }
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame) => frame,
             wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
@@ -166,6 +181,7 @@ struct DemoApp {
     volume: f32,
     accepted: bool,
     progress: f32,
+    virtual_list: Option<VirtualList>,
 }
 
 impl DemoApp {
@@ -181,6 +197,7 @@ impl DemoApp {
             volume: 0.5,
             accepted: false,
             progress: 0.0,
+            virtual_list: None,
         })
     }
 
@@ -210,6 +227,25 @@ impl DemoApp {
         } else {
             input
         };
+        if let InputEvent::KeyDown(key @ (Key::Up | Key::Down)) = input
+            && let (Some(list), Some(state)) = (&mut self.virtual_list, &self.state)
+        {
+            let size = state.window.inner_size();
+            let viewport = DesignViewport::switch_size(Size {
+                width: size.width as f32,
+                height: size.height as f32,
+            });
+            if list.move_focus(
+                self.navigator.active_mut(),
+                key,
+                viewport.logical_size(),
+                &state.renderer,
+                |index| virtual_row(self.theme, index),
+            )? {
+                state.window.request_redraw();
+                return Ok(());
+            }
+        }
         let previous_focus = self.navigator.active().focused();
         let navigation = self.navigator.handle(input);
         let focused_tab = if matches!(
@@ -224,6 +260,7 @@ impl DemoApp {
                         | DemoAction::Start
                         | DemoAction::About
                         | DemoAction::Settings
+                        | DemoAction::OpenVirtualList
                 )
             })
         } else {
@@ -253,8 +290,38 @@ impl DemoApp {
                         .push_screen_animated(component_detail(self.theme)?);
                     None
                 }
+                DemoAction::OpenVirtualList => {
+                    let (page, mut list) = virtual_list_page(self.theme)?;
+                    self.navigator.push_screen_animated(page);
+                    if let Some(state) = &self.state {
+                        let size = state.window.inner_size();
+                        let viewport = DesignViewport::switch_size(Size {
+                            width: size.width as f32,
+                            height: size.height as f32,
+                        });
+                        list.update(
+                            self.navigator.active_mut(),
+                            viewport.logical_size(),
+                            &state.renderer,
+                            |index| virtual_row(self.theme, index),
+                        )?;
+                        if let Some(first) = list.widget_for(0) {
+                            self.navigator.active_mut().focus(first)?;
+                        }
+                    }
+                    self.virtual_list = Some(list);
+                    None
+                }
+                DemoAction::SelectListItem(index) => {
+                    self.navigator.notify(
+                        self.theme,
+                        format!("{} {:05}", tr("list.selected"), index + 1),
+                    );
+                    None
+                }
                 DemoAction::BackPage => {
                     self.navigator.dismiss();
+                    self.virtual_list = None;
                     None
                 }
                 DemoAction::PickTheme => {
@@ -443,6 +510,9 @@ impl DemoApp {
         } else if matches!(navigation, Some(NavigationEvent::BackAtRoot)) {
             self.navigator.replace_animated(self.components_page()?);
         }
+        if self.navigator.depth() == 1 {
+            self.virtual_list = None;
+        }
         if let Some(state) = &self.state {
             state.window.request_redraw();
         }
@@ -492,7 +562,11 @@ impl ApplicationHandler for DemoApp {
                 self.state.as_mut().unwrap().resize();
                 Ok(())
             }
-            WindowEvent::RedrawRequested => self.state.as_mut().unwrap().draw(&mut self.navigator),
+            WindowEvent::RedrawRequested => self.state.as_mut().unwrap().draw(
+                &mut self.navigator,
+                &mut self.virtual_list,
+                self.theme,
+            ),
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor = Point {
                     x: position.x as f32,

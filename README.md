@@ -11,9 +11,14 @@ The desktop example also demonstrates an anchored choice menu and a dialog with 
 ![Anchored choice menu](docs/images/showcase-dropdown.png)
 ![Custom content dialog](docs/images/showcase-dialog.png)
 
+The large-list example scrolls through 50,000 records while mounting only the rows near the viewport:
+
+![Virtualized list](docs/images/showcase-virtual-list.png)
+
 ## What is included
 
 - Typed actions with `Ui<Action>` and stable `WidgetId` values for updating controls.
+- Fixed-height virtual lists that recycle ordinary item widgets as they scroll.
 - Rows, columns, scroll containers, labels, buttons, choices, switches, checkboxes, sliders, progress bars, spinners, and images.
 - Controller focus, keyboard navigation, pointer activation, touch scrolling, and visible focus feedback.
 - A page stack with transitions, anchored dropdowns, dialogs with up to three actions, and notifications on either side.
@@ -39,7 +44,7 @@ The offscreen example writes a BMP without opening a window:
 cargo run -p nivora-render-wgpu --example snapshot -- dropdown target/dropdown.bmp 1280 720
 ~~~
 
-The snapshot example accepts `home`, `settings`, `dropdown`, `dialog-custom`, `start`, and other scenes defined in [snapshot.rs](crates/nivora-render-wgpu/examples/snapshot.rs). Its output path and width/height arguments are optional.
+The snapshot example accepts `home`, `settings`, `dropdown`, `dialog-custom`, `virtual-list`, `start`, and other scenes defined in [snapshot.rs](crates/nivora-render-wgpu/examples/snapshot.rs). Its output path and width/height arguments are optional.
 
 | Environment variable | Use |
 | --- | --- |
@@ -92,7 +97,7 @@ Keep the returned `WidgetId` if the application needs to read or change the swit
 
 ## Current boundaries
 
-Nivora has one production renderer: wgpu. Applications provide their own window, device input, image decoding, and body font when needed. Images must currently be given a layout size. List virtualization, a text-editing keyboard, and an OpenGL ES 2 backend are not part of this release. Performance has not been compared against other UI toolkits on target hardware.
+Nivora has one production renderer: wgpu. Applications provide their own window, device input, image decoding, and body font when needed. Images must currently be given a layout size. Virtual lists currently require equal row heights; a text-editing keyboard and an OpenGL ES 2 backend are not part of this release. Performance has not been compared against other UI toolkits on target hardware.
 
 ## License and assets
 

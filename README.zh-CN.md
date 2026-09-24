@@ -11,9 +11,14 @@ Nivora 是一个面向手柄、触摸和鼠标输入的 Rust UI 库。它维护�
 ![贴行选择菜单](docs/images/showcase-dropdown.png)
 ![自定义内容弹窗](docs/images/showcase-dialog.png)
 
+大型列表示例浏览 50,000 条记录，控件树只保留视口附近的条目：
+
+![虚拟列表](docs/images/showcase-virtual-list.png)
+
 ## 已实现的能力
 
 - 使用 `Ui<Action>` 表达类型化动作，使用稳定的 `WidgetId` 更新控件。
+- 固定行高虚拟列表，滚动时复用普通条目控件。
 - 行、列、滚动容器、文本、按钮、单选项、开关、复选框、滑块、进度条、加载指示和图片。
 - 手柄焦点、键盘方向导航、鼠标与触摸点击、触摸滚动及焦点反馈。
 - 页面栈和过渡动画、贴行下拉菜单、最多三个操作的弹窗，以及左右两侧通知。
@@ -39,7 +44,7 @@ cargo run -p nivora-render-wgpu --example desktop
 cargo run -p nivora-render-wgpu --example snapshot -- dropdown target/dropdown.bmp 1280 720
 ~~~
 
-可用场景包括 `home`、`settings`、`dropdown`、`dialog-custom` 和 `start`；完整列表见 [snapshot.rs](crates/nivora-render-wgpu/examples/snapshot.rs)。输出路径和宽高参数可以省略。
+可用场景包括 `home`、`settings`、`dropdown`、`dialog-custom`、`virtual-list` 和 `start`；完整列表见 [snapshot.rs](crates/nivora-render-wgpu/examples/snapshot.rs)。输出路径和宽高参数可以省略。
 
 | 环境变量 | 用途 |
 | --- | --- |
@@ -92,7 +97,7 @@ fn build_page() -> Result<(Ui<Action>, WidgetId), UiError> {
 
 ## 当前边界
 
-当前仅提供 wgpu 渲染后端。窗口、设备输入、图片解码及所需的正文字体由应用提供。图片控件目前需要显式布局尺寸。本版本尚未提供列表虚拟化、文字编辑键盘或 OpenGL ES 2 后端，也没有在目标设备上完成与其他 UI 库的性能对比。
+当前仅提供 wgpu 渲染后端。窗口、设备输入、图片解码及所需的正文字体由应用提供。图片控件目前需要显式布局尺寸。虚拟列表当前要求各行等高；文字编辑键盘和 OpenGL ES 2 后端尚未提供，也没有在目标设备上完成与其他 UI 库的性能对比。
 
 ## 许可证与资源
 
