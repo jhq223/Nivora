@@ -8,9 +8,9 @@ Nivora 将输入、布局、绘制命令和图形后端分开。宿主应用负�
 2. `Ui<Action>` 保存控件树和类型化动作。Taffy 计算布局，文本测量由宿主提供的 `TextMeasurer` 完成。
 3. `Navigator<Action>` 可以在页面栈上添加对话框、下拉菜单和通知；简单页面也可以直接使用 `Ui`。
 4. 页面生成有序的 `Frame`，其中包含裁剪、形状、文字、图片等 `DrawCommand`。
-5. `RenderBackend<Target>` 将同一份绘制列表提交到目标图形 API。当前实现位于 `nivora-render-wgpu`。
+5. `RenderBackend<Target>` 将同一份绘制列表提交到目标图形 API。现有实现位于 `nivora-render-wgpu` 和 `nivora-render-gles2`。
 
-`nivora-platform` 不依赖 wgpu。`nivora-text` 在 CPU 上完成文本排版和测量。将来实现 OpenGL ES 2 后端时，可以复用这些接口和控件树，并自行管理字形图集、图片缓存、裁剪与混合。
+`nivora-platform` 不依赖具体图形 API。`nivora-text` 在 CPU 上完成文本排版和测量。GLES2 后端复用同一控件树与显示列表，自己管理字形图集、图片纹理、裁剪和混合。GL 上下文、帧缓冲与交换缓冲仍由宿主管理。
 
 ## 页面和状态
 
@@ -20,7 +20,7 @@ Nivora 将输入、布局、绘制命令和图形后端分开。宿主应用负�
 
 ## 性能验证
 
-`Ui::layout` 对未变化的控件树和视口复用布局结果。结构、样式或文字发生变化时会使缓存失效；宿主更换字体或测量规则时应调用 `invalidate_layout`。wgpu 后端缓存文本排版，并合并连续且裁剪区域相同的矩形绘制命令。
+`Ui::layout` 对未变化的控件树和视口复用布局结果。结构、样式或文字发生变化时会使缓存失效；宿主更换字体或测量规则时应调用 `invalidate_layout`。两个后端都缓存文本排版，并合并连续且裁剪区域相同的绘制命令。GLES2 后端复用顶点缓冲，字形图集优先重用旧页；单帧使用的字形页不会被回收。
 
 固定行高的 `VirtualList` 用上下占位保留完整滚动范围，只为视口和少量预加载条目创建控件。滚动时复用槽位并绑定新数据，因此 Taffy 的节点数随视口高度增长，而不随数据总量增长。
 

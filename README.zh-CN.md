@@ -24,9 +24,11 @@ Nivora 是一个面向手柄、触摸和鼠标输入的 Rust UI 库。它维护�
 - 页面栈和过渡动画、贴行下拉菜单、最多三个操作的弹窗，以及左右两侧通知。
 - 可扩展配色的浅色与深色主题；Switch、Xbox 和 PlayStation 按键提示布局。
 - 编译进程序的多语言资源，以及供不同渲染后端复用的 CPU 文本排版。
-- 支持图形、文字、裁剪和 RGBA 图片的 wgpu 渲染后端。
+- 支持图形、文字、裁剪和 RGBA 图片的 wgpu 与 OpenGL ES 2 渲染后端。
 
-当前只有 wgpu 渲染后端。OpenGL ES 2 后端可以实现 `nivora-platform` 中的接口，但尚未提供。
+GLES2 后端使用宿主创建并设为当前的 GL 上下文，在已绑定的帧缓冲中绘制。桌面控件展示和截图示例仍使用 wgpu。
+
+![OpenGL ES 2 离屏示例](docs/images/showcase-gles2.png)
 
 ## 运行示例
 
@@ -45,6 +47,15 @@ cargo run -p nivora-render-wgpu --example snapshot -- dropdown target/dropdown.b
 ~~~
 
 可用场景包括 `home`、`settings`、`dropdown`、`dialog-custom`、`virtual-list` 和 `start`；完整列表见 [snapshot.rs](crates/nivora-render-wgpu/examples/snapshot.rs)。输出路径和宽高参数可以省略。
+
+GLES2 的 EGL 离屏示例：
+
+~~~sh
+cargo run -p nivora-render-gles2 --example egl_snapshot -- target/gles2-snapshot.bmp
+~~~
+
+如果 EGL 库不在系统搜索路径中，设置 `NIVORA_EGL_LIBRARY` 为其路径。Windows 下还需确保配套的 `libGLESv2.dll` 可被找到。输出路径后可选传入宽度和高度。
+设置此变量后，`cargo test -p nivora-render-gles2 --example egl_snapshot` 会执行像素回读验证。
 
 | 环境变量 | 用途 |
 | --- | --- |
@@ -94,10 +105,11 @@ fn build_page() -> Result<(Ui<Action>, WidgetId), UiError> {
 | `nivora-ui` | 控件、Taffy 布局、焦点、状态、导航、主题、弹窗和本地化。 |
 | `nivora-text` | CPU 文字排版与测量，包括裁剪后的按键图标字体。 |
 | `nivora-render-wgpu` | wgpu 显示列表渲染器，以及桌面和离屏示例。 |
+| `nivora-render-gles2` | OpenGL ES 2 显示列表渲染器，包含字形图集和图片纹理缓存。 |
 
 ## 当前边界
 
-当前仅提供 wgpu 渲染后端。窗口、设备输入、图片解码及所需的正文字体由应用提供。图片控件目前需要显式布局尺寸。虚拟列表当前要求各行等高；文字编辑键盘和 OpenGL ES 2 后端尚未提供，也没有在目标设备上完成与其他 UI 库的性能对比。
+窗口、设备输入、图片解码及所需的正文字体由应用提供。图片控件目前需要显式布局尺寸，虚拟列表要求各行等高；文字编辑键盘尚未提供。GLES2 路径使用 ES2 API 和 GLSL ES 1.00 着色器。桌面 EGL/ANGLE 像素回读已通过，但该环境返回 ES3 上下文；严格 ES2 上下文和 Vita 实机仍待验证，也没有在目标设备上完成与其他 UI 库的性能对比。
 
 ## 许可证与资源
 

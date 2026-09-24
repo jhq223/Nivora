@@ -16,6 +16,7 @@ cargo doc --workspace --no-deps
 | `nivora-platform` | 几何与输入类型、显示列表、视口映射和后端 trait。 |
 | `nivora-text` | 与图形 API 无关的 CPU 文本排版与测量。 |
 | `nivora-render-wgpu` | 可直接使用的 wgpu 渲染器和图片上传实现。 |
+| `nivora-render-gles2` | 使用宿主持有的 OpenGL ES 2 上下文和帧缓冲进行渲染。 |
 
 窗口、GPU 设备、事件循环、实体手柄和外部资源由宿主应用管理。
 
@@ -212,10 +213,30 @@ ImageBackend::upload_image(
 
 `ImageOptions` 控制适配、填充、拉伸、居中，对齐位置，以及线性或最近邻采样。图片控件目前需要显式设置布局尺寸；未注册的资源会显示占位图形。
 
-`nivora-platform::Frame` 是有序的 `DrawCommand` 列表，包含裁剪、填充、描边、焦点边框、阴影、文字和图片。自定义后端实现 `TextMeasurer` 与 `RenderBackend<Target>`；如需图片，还要实现 `ImageBackend<Context>`。文字测量应与实际绘制使用相同字体和排版规则。`nivora-text::TextLayout` 提供与 wgpu 无关的 CPU 排版，`WgpuRenderer` 则提供现成的 wgpu 实现。新的图形后端可以复用同一显示列表。
+`nivora-platform::Frame` 是有序的 `DrawCommand` 列表，包含裁剪、填充、描边、焦点边框、阴影、文字和图片。自定义后端实现 `TextMeasurer` 与 `RenderBackend<Target>`；如需图片，还要实现 `ImageBackend<Context>`。文字测量应与实际绘制使用相同字体和排版规则。`nivora-text::TextLayout` 提供与图形 API 无关的 CPU 排版，两个现有后端都复用这套排版和显示列表。
+
+使用 GLES2 时，宿主先创建 `glow::Context`，设为当前上下文，绑定目标帧缓冲，并负责交换缓冲。创建渲染器和每次调用所需的目标：
+
+~~~rust,ignore
+use nivora_platform::{ImageBackend, RenderBackend, RgbaImage};
+use nivora_render_gles2::{Gles2Renderer, Gles2Target};
+
+let mut renderer = unsafe { Gles2Renderer::with_body_font(&gl, font_bytes, "My UI Font")? };
+let image = RgbaImage::new(width, height, &rgba_pixels)?;
+ImageBackend::upload_image(&mut renderer, unsafe { Gles2Target::new(&gl) }, "cover", image)?;
+
+navigator.layout(viewport.logical_size(), &renderer)?;
+let frame = viewport.frame(navigator.frame());
+RenderBackend::render(&mut renderer, unsafe { Gles2Target::new(&gl) }, &frame)?;
+
+// 宿主销毁 GL 上下文之前：
+unsafe { renderer.destroy(&gl) };
+~~~
+
+后端将当前帧缓冲清为黑色，并修改视口、混合、裁剪、纹理、缓冲和顶点属性状态，不会恢复旧状态。帧缓冲尺寸至少应为 `frame.size`。图片上传使用 RGBA8；文字光栅化到可复用的字形图集。通过 `Gles2Options` 可按设备显存设置图集页尺寸和缓存页数，默认页尺寸为 1024×1024 RGBA8，缓存目标为四页；单帧需要更多字形时可临时超过这一数量。着色器使用 GLSL ES 1.00，无需 ES3 功能。销毁渲染器时，创建它的上下文仍须保持当前状态。
 
 ## 错误与示例
 
-控件构建和布局使用 `UiError` 报告无效 ID、错误的父容器、滚动内容限制、弹窗配置错误和 Taffy 布局错误。`RgbaImage::new` 返回 `ImageDataError`，wgpu 图片上传返回 `ImageUploadError`。宿主应在页面构建和资源加载边界处理这些错误。
+控件构建和布局使用 `UiError` 报告无效 ID、错误的父容器、滚动内容限制、弹窗配置错误和 Taffy 布局错误。`RgbaImage::new` 返回 `ImageDataError`；wgpu 图片上传返回 `ImageUploadError`，GLES2 后端以 `Gles2Error` 报告 GL 资源、着色器、尺寸或上传错误。宿主应在页面构建和资源加载边界处理这些错误。
 
 完整宿主示例见 [desktop.rs](../crates/nivora-render-wgpu/examples/desktop.rs)，离屏渲染见 [snapshot.rs](../crates/nivora-render-wgpu/examples/snapshot.rs)，模块分层与性能边界见[架构说明](architecture.md)。

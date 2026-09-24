@@ -1174,6 +1174,19 @@ name = "nivora-platform"
 version = "0.1.0"
 
 [[package]]
+name = "nivora-render-gles2"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "cosmic-text",
+ "glow",
+ "khronos-egl",
+ "nivora-platform",
+ "nivora-text",
+ "nivora-ui",
+]
+
+[[package]]
 name = "nivora-render-wgpu"
 version = "0.1.0"
 dependencies = [

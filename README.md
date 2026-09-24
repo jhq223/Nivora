@@ -24,9 +24,11 @@ The large-list example scrolls through 50,000 records while mounting only the ro
 - A page stack with transitions, anchored dropdowns, dialogs with up to three actions, and notifications on either side.
 - Light and dark palettes that applications can customize; controller prompts for Switch, Xbox, and PlayStation layouts.
 - Compiled localization resources and CPU text layout shared across graphics backends.
-- A wgpu renderer for shapes, text, clipping, and uploaded RGBA images.
+- wgpu and OpenGL ES 2 renderers for shapes, text, clipping, and uploaded RGBA images.
 
-The current renderer uses wgpu. An OpenGL ES 2 renderer can implement the backend contracts in `nivora-platform`, but it is not included yet.
+The GLES2 renderer takes a host-owned current GL context and draws into its bound framebuffer. The wgpu desktop and snapshot examples remain the quickest way to explore the controls.
+
+![OpenGL ES 2 offscreen example](docs/images/showcase-gles2.png)
 
 ## Run the examples
 
@@ -45,6 +47,15 @@ cargo run -p nivora-render-wgpu --example snapshot -- dropdown target/dropdown.b
 ~~~
 
 The snapshot example accepts `home`, `settings`, `dropdown`, `dialog-custom`, `virtual-list`, `start`, and other scenes defined in [snapshot.rs](crates/nivora-render-wgpu/examples/snapshot.rs). Its output path and width/height arguments are optional.
+
+The EGL example exercises the GLES2 renderer offscreen:
+
+~~~sh
+cargo run -p nivora-render-gles2 --example egl_snapshot -- target/gles2-snapshot.bmp
+~~~
+
+Set `NIVORA_EGL_LIBRARY` to an EGL library path if it is outside the system search path. On Windows, its companion `libGLESv2.dll` must also be discoverable. The example accepts optional width and height arguments after the output path.
+With that variable set, `cargo test -p nivora-render-gles2 --example egl_snapshot` runs pixel readback checks.
 
 | Environment variable | Use |
 | --- | --- |
@@ -94,10 +105,11 @@ Keep the returned `WidgetId` if the application needs to read or change the swit
 | `nivora-ui` | Widgets, Taffy layout, focus, state, navigation, themes, dialogs, and localization. |
 | `nivora-text` | CPU text shaping and measurement, including the bundled prompt glyph subset. |
 | `nivora-render-wgpu` | wgpu display-list renderer and maintained desktop/snapshot examples. |
+| `nivora-render-gles2` | OpenGL ES 2 display-list renderer with glyph atlases and image textures. |
 
 ## Current boundaries
 
-Nivora has one production renderer: wgpu. Applications provide their own window, device input, image decoding, and body font when needed. Images must currently be given a layout size. Virtual lists currently require equal row heights; a text-editing keyboard and an OpenGL ES 2 backend are not part of this release. Performance has not been compared against other UI toolkits on target hardware.
+Applications provide their own window, device input, image decoding, and body font when needed. Images must currently be given a layout size. Virtual lists currently require equal row heights; a text-editing keyboard is not part of this release. The GLES2 path uses ES2 API calls and GLSL ES 1.00 shaders. Desktop pixel readback passed on EGL/ANGLE, which returned an ES3 context; a strict ES2 context and Vita hardware still need validation. Performance has not been compared against other UI toolkits on target hardware.
 
 ## License and assets
 

@@ -1,0 +1,17 @@
+[package]
+name = "nivora-render-gles2"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "OpenGL ES 2 renderer for Nivora display lists"
+
+[dependencies]
+nivora-platform = { path = "../nivora-platform" }
+nivora-text = { path = "../nivora-text" }
+cosmic-text = "0.19.0"
+glow = "0.17.0"
+bytemuck = { version = "1.25", features = ["derive"] }
+
+[dev-dependencies]
+khronos-egl = { version = "6.0.0", features = ["dynamic"] }
+nivora-ui = { path = "../nivora-ui" }

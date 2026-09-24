@@ -16,6 +16,7 @@ cargo doc --workspace --no-deps
 | `nivora-platform` | Input and geometry types, display lists, viewport conversion, and backend traits. |
 | `nivora-text` | CPU text measurement and shaping for a renderer. |
 | `nivora-render-wgpu` | A ready-made wgpu renderer and image upload implementation. |
+| `nivora-render-gles2` | A renderer for a host-owned OpenGL ES 2 context and framebuffer. |
 
 The host owns the window, graphics device, event loop, input devices, and external assets. A page has no knowledge of any of them.
 
@@ -214,10 +215,30 @@ ImageBackend::upload_image(
 
 `ImageOptions` controls fit/fill/stretch/center scaling, alignment, and linear/nearest interpolation. Image widgets currently require an explicit layout size. An unregistered asset renders as a placeholder.
 
-`nivora-platform` defines an ordered `Frame` of `DrawCommand` values: clipping, fills, strokes, focus rings, shadows, text, and images. A custom backend implements `TextMeasurer` and `RenderBackend<Target>`; image support uses `ImageBackend<Context>`. The text measurer used for layout should match the drawing face and shaping rules. `nivora-text::TextLayout` provides CPU measurement and shaping without a wgpu dependency. `WgpuRenderer` uses this layout and implements all three relevant traits for wgpu. A different graphics backend can consume the same display list without changing widgets.
+`nivora-platform` defines an ordered `Frame` of `DrawCommand` values: clipping, fills, strokes, focus rings, shadows, text, and images. A custom backend implements `TextMeasurer` and `RenderBackend<Target>`; image support uses `ImageBackend<Context>`. The text measurer used for layout should match the drawing face and shaping rules. `nivora-text::TextLayout` provides CPU measurement and shaping without a wgpu dependency. Both included renderers use this layout and consume the same display list.
+
+For GLES2, create a `glow::Context` from the host's current context. The host also binds the destination framebuffer and swaps buffers. Construct the renderer and a fresh target while that context is current:
+
+~~~rust,ignore
+use nivora_platform::{ImageBackend, RenderBackend, RgbaImage};
+use nivora_render_gles2::{Gles2Renderer, Gles2Target};
+
+let mut renderer = unsafe { Gles2Renderer::with_body_font(&gl, font_bytes, "My UI Font")? };
+let image = RgbaImage::new(width, height, &rgba_pixels)?;
+ImageBackend::upload_image(&mut renderer, unsafe { Gles2Target::new(&gl) }, "cover", image)?;
+
+navigator.layout(viewport.logical_size(), &renderer)?;
+let frame = viewport.frame(navigator.frame());
+RenderBackend::render(&mut renderer, unsafe { Gles2Target::new(&gl) }, &frame)?;
+
+// Before the host destroys the creating GL context:
+unsafe { renderer.destroy(&gl) };
+~~~
+
+The renderer clears the currently bound framebuffer to black and changes viewport, blend, scissor, texture, buffer, and vertex attribute state without restoring it. Use a framebuffer at least as large as `frame.size`. Image uploads use RGBA8 pixels; glyphs are rasterized into reusable atlas pages. `Gles2Options` can set page size and retained page count for a device's VRAM budget; the defaults are 1024×1024 RGBA8 pages with a four-page cache target. A frame needing more pages may temporarily exceed that target. The GLES2 shaders use GLSL ES 1.00 and do not require ES3 features. The host must call `destroy` while the creating context is current.
 
 ## Errors and further reading
 
-Construction and layout methods return `UiError` for invalid widget IDs, invalid parents, scroll content violations, invalid modal configuration, and Taffy layout failures. `RgbaImage::new` returns `ImageDataError`; the wgpu image uploader returns `ImageUploadError`. Hosts should propagate or handle these at the page-building and asset-loading boundary.
+Construction and layout methods return `UiError` for invalid widget IDs, invalid parents, scroll content violations, invalid modal configuration, and Taffy layout failures. `RgbaImage::new` returns `ImageDataError`; the wgpu image uploader returns `ImageUploadError`, while the GLES2 backend returns `Gles2Error` for GL resource, shader, size, or upload failures. Hosts should propagate or handle these at the page-building and asset-loading boundary.
 
 For working host code, read [desktop.rs](../crates/nivora-render-wgpu/examples/desktop.rs) and [snapshot.rs](../crates/nivora-render-wgpu/examples/snapshot.rs). The [architecture notes](architecture.md) describe ownership and performance boundaries.
