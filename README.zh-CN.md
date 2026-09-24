@@ -1,0 +1,99 @@
+# Nivora
+
+[English](README.md) · [API 文档](docs/api.zh-CN.md) · [架构说明](docs/architecture.md)
+
+Nivora 是一个面向手柄、触摸和鼠标输入的 Rust UI 库。它维护控件树，用于布局和状态更新，再生成由渲染后端消费的显示列表。窗口、图形上下文和设备输入由宿主应用管理。
+
+![桌面示例的控件页面](docs/images/showcase-controls.png)
+
+桌面示例还展示了贴近原控件展开的选择菜单，以及包含应用自定义内容的弹窗：
+
+![贴行选择菜单](docs/images/showcase-dropdown.png)
+![自定义内容弹窗](docs/images/showcase-dialog.png)
+
+## 已实现的能力
+
+- 使用 `Ui<Action>` 表达类型化动作，使用稳定的 `WidgetId` 更新控件。
+- 行、列、滚动容器、文本、按钮、单选项、开关、复选框、滑块、进度条、加载指示和图片。
+- 手柄焦点、键盘方向导航、鼠标与触摸点击、触摸滚动及焦点反馈。
+- 页面栈和过渡动画、贴行下拉菜单、最多三个操作的弹窗，以及左右两侧通知。
+- 可扩展配色的浅色与深色主题；Switch、Xbox 和 PlayStation 按键提示布局。
+- 编译进程序的多语言资源，以及供不同渲染后端复用的 CPU 文本排版。
+- 支持图形、文字、裁剪和 RGBA 图片的 wgpu 渲染后端。
+
+当前只有 wgpu 渲染后端。OpenGL ES 2 后端可以实现 `nivora-platform` 中的接口，但尚未提供。
+
+## 运行示例
+
+使用支持 Rust 2024 edition 的工具链，在仓库根目录运行：
+
+~~~sh
+cargo run -p nivora-render-wgpu --example desktop
+~~~
+
+方向键移动焦点，Enter 或空格激活控件，Escape 或 Backspace 返回。鼠标可以点击和拖动控件，滚轮可以滚动长内容；用方向键选中左侧导航项时会切换页面。
+
+离屏示例无需打开窗口，输出 BMP 截图：
+
+~~~sh
+cargo run -p nivora-render-wgpu --example snapshot -- dropdown target/dropdown.bmp 1280 720
+~~~
+
+可用场景包括 `home`、`settings`、`dropdown`、`dialog-custom` 和 `start`；完整列表见 [snapshot.rs](crates/nivora-render-wgpu/examples/snapshot.rs)。输出路径和宽高参数可以省略。
+
+| 环境变量 | 用途 |
+| --- | --- |
+| `NIVORA_LANG=zh-Hans` | 以中文启动示例。 |
+| `NIVORA_CONTROLLER_LAYOUT=xbox` 或 `ps` | 切换手柄按键图标。 |
+| `NIVORA_THEME=dark` | 生成深色的离屏截图。 |
+| `NIVORA_FONT=<路径>` 与 `NIVORA_FONT_FAMILY=<字体族>` | 使用宿主提供的正文字体，测量和绘制保持一致。 |
+
+桌面示例可以在设置页切换主题和语言。手柄检测，以及把实体按键映射为 `InputEvent`，由宿主应用负责。
+
+## 创建页面
+
+页面就是普通的布局树，动作类型由应用定义：
+
+~~~rust
+use nivora_ui::{Theme, Ui, UiError, WidgetId, WidgetSpec};
+
+#[derive(Clone)]
+enum Action {
+    Continue,
+    NotificationsChanged,
+}
+
+fn build_page() -> Result<(Ui<Action>, WidgetId), UiError> {
+    let theme = Theme::light();
+    let mut ui = theme.page::<Action>()?;
+    let column = ui.insert(ui.root(), WidgetSpec::column())?;
+
+    ui.insert(column, theme.label("设置", 28.0))?;
+    let notifications = ui.insert(
+        column,
+        theme.toggle("通知", true, Action::NotificationsChanged),
+    )?;
+    ui.insert(column, theme.primary_button("继续", Action::Continue))?;
+
+    Ok((ui, notifications))
+}
+~~~
+
+保留返回的 `WidgetId`，即可通过 `Ui::checked` 和 `Ui::set_checked` 读取或修改开关。将页面交给 `Navigator` 后，由宿主完成布局、输入分发、动画推进和 `Frame` 渲染。完整生命周期、控件状态、导航、主题、国际化、图片和渲染接口见 [API 文档](docs/api.zh-CN.md)。
+
+## Workspace 结构
+
+| 包 | 职责 |
+| --- | --- |
+| `nivora-platform` | 几何、输入事件、绘制命令、视口缩放、文字和渲染 trait。 |
+| `nivora-ui` | 控件、Taffy 布局、焦点、状态、导航、主题、弹窗和本地化。 |
+| `nivora-text` | CPU 文字排版与测量，包括裁剪后的按键图标字体。 |
+| `nivora-render-wgpu` | wgpu 显示列表渲染器，以及桌面和离屏示例。 |
+
+## 当前边界
+
+当前仅提供 wgpu 渲染后端。窗口、设备输入、图片解码及所需的正文字体由应用提供。图片控件目前需要显式布局尺寸。本版本尚未提供列表虚拟化、文字编辑键盘或 OpenGL ES 2 后端，也没有在目标设备上完成与其他 UI 库的性能对比。
+
+## 许可证与资源
+
+Nivora 的源码和文档采用 [MPL-2.0](LICENSE)。内置的 PromptFont 子集另按 [SIL Open Font License 1.1](assets/fonts/OFL-PromptFont.txt) 分发；PromptFont 作者为 Shinmera（Yukari Hafner）。上面的截图均由 Nivora 自己的示例生成。

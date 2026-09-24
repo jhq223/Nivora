@@ -1,0 +1,19 @@
+[package]
+name = "nivora-render-wgpu"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "wgpu renderer for Nivora display lists"
+
+[dependencies]
+nivora-platform = { path = "../nivora-platform" }
+nivora-text = { path = "../nivora-text" }
+wgpu = "30.0.1"
+glyphon = "0.12.0"
+bytemuck = { version = "1.25", features = ["derive"] }
+
+[dev-dependencies]
+pollster = "0.4"
+nivora-ui = { path = "../nivora-ui" }
+rust-i18n = "4.2.2"
+winit = "0.30.13"

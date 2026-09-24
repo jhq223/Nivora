@@ -1,0 +1,12 @@
+_version: 1
+hint.ok: "确定"
+hint.cancel: "取消"
+hint.back: "返回"
+hint.exit: "退出"
+hint.open: "打开"
+hint.on: "开"
+hint.off: "关"
+hint.delete: "删除"
+hint.save: "保存"
+hint.input: "请输入..."
+hint.submit: "提交"

@@ -1,0 +1,12 @@
+[package]
+name = "nivora-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Portable controller and touch UI toolkit"
+
+[dependencies]
+nivora-platform = { path = "../nivora-platform" }
+taffy = "0.14.0"
+rust-i18n = "4.2.2"
+unicode-segmentation = "1.12.0"

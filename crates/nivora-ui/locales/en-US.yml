@@ -1,0 +1,12 @@
+_version: 1
+hint.ok: "OK"
+hint.cancel: "Cancel"
+hint.back: "Back"
+hint.exit: "Exit"
+hint.open: "Open"
+hint.on: "On"
+hint.off: "Off"
+hint.delete: "Delete"
+hint.save: "Save"
+hint.input: "Please input..."
+hint.submit: "Submit"

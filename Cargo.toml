@@ -1,0 +1,8 @@
+[workspace]
+members = ["crates/nivora-platform", "crates/nivora-text", "crates/nivora-ui", "crates/nivora-render-wgpu"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MPL-2.0"
