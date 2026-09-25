@@ -8,10 +8,10 @@ description = "OpenGL ES 2 renderer for Nivora display lists"
 [dependencies]
 nivora-platform = { path = "../nivora-platform" }
 nivora-text = { path = "../nivora-text" }
-cosmic-text = "0.19.0"
-glow = "0.17.0"
-bytemuck = { version = "1.25", features = ["derive"] }
+cosmic-text.workspace = true
+glow.workspace = true
+bytemuck.workspace = true
 
 [dev-dependencies]
-khronos-egl = { version = "6.0.0", features = ["dynamic"] }
+khronos-egl.workspace = true
 nivora-ui = { path = "../nivora-ui" }
