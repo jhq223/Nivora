@@ -1,10 +1,10 @@
 use std::collections::HashMap;
 
-use cosmic_text::{CacheKey, FontSystem, SwashCache, SwashContent};
 use glow::HasContext;
 use nivora_platform::{FontRole, TextAlign};
 
 use crate::renderer::{Gles2Error, Gles2Options};
+use crate::text_backend::{GlyphKey, TextBuffer, TextEngine};
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub(crate) struct TextKey {
@@ -16,7 +16,7 @@ pub(crate) struct TextKey {
 }
 
 pub(crate) struct CachedText {
-    pub buffer: cosmic_text::Buffer,
+    pub buffer: TextBuffer,
     pub last_used: u64,
 }
 
@@ -45,7 +45,7 @@ pub(crate) struct GlyphAtlas {
     page_size: u32,
     cached_pages: usize,
     pages: Vec<AtlasPage>,
-    glyphs: HashMap<CacheKey, Option<Glyph>>,
+    glyphs: HashMap<GlyphKey, Option<Glyph>>,
     frame_index: u64,
 }
 
@@ -73,9 +73,8 @@ impl GlyphAtlas {
     pub fn get_or_upload(
         &mut self,
         gl: &glow::Context,
-        fonts: &mut FontSystem,
-        swash: &mut SwashCache,
-        key: CacheKey,
+        engine: &mut TextEngine,
+        key: GlyphKey,
     ) -> Result<Option<Glyph>, Gles2Error> {
         if let Some(glyph) = self.glyphs.get(&key) {
             if let Some(glyph) = glyph {
@@ -83,32 +82,19 @@ impl GlyphAtlas {
             }
             return Ok(*glyph);
         }
-        let Some(image) = swash.get_image_uncached(fonts, key) else {
+        let Some(image) = engine.rasterize(key) else {
             self.glyphs.insert(key, None);
             return Ok(None);
         };
-        let width = image.placement.width;
-        let height = image.placement.height;
+        let width = image.width;
+        let height = image.height;
         if width == 0 || height == 0 {
             self.glyphs.insert(key, None);
             return Ok(None);
         }
         let (texture, x, y, page_index) = self.allocate(gl, width, height)?;
         let count = (width as usize) * (height as usize);
-        let mut pixels = Vec::with_capacity(count * 4);
-        match image.content {
-            SwashContent::Mask => {
-                for alpha in image.data {
-                    pixels.extend_from_slice(&[255, 255, 255, alpha]);
-                }
-            }
-            SwashContent::SubpixelMask => {
-                for rgba in image.data.as_chunks::<4>().0 {
-                    pixels.extend_from_slice(&[255, 255, 255, rgba[0].max(rgba[1]).max(rgba[2])]);
-                }
-            }
-            SwashContent::Color => pixels = image.data,
-        }
+        let pixels = image.rgba;
         debug_assert_eq!(pixels.len(), count * 4);
         // SAFETY: the host guarantees this context is current. The atlas owns
         // `texture`, and the RGBA8 slice remains alive during the upload.
@@ -138,11 +124,11 @@ impl GlyphAtlas {
                 (x + width) as f32 / page_size,
                 (y + height) as f32 / page_size,
             ],
-            left: image.placement.left,
-            top: image.placement.top,
+            left: image.left,
+            top: image.top,
             width,
             height,
-            color_bitmap: image.content == SwashContent::Color,
+            color_bitmap: image.color,
         };
         self.glyphs.insert(key, Some(glyph));
         Ok(Some(glyph))

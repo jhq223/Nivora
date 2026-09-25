@@ -194,6 +194,10 @@ navigator.push_dropdown(Theme::light(), menu)?;
 
 输入只发送给栈顶页面。`Navigator::handle` 返回 `NavigationEvent::Action(action)`、`PagePopped` 或 `BackAtRoot`。`dismiss` 启动退出动画，`pop` 立即移除页面。`notify` 和 `notify_on` 排队添加定时、不可交互的通知；通知在下一次 `layout` 后显示，等待布局期间不计时。`NotificationSide` 决定左右位置。
 
+`ScreenFrame::title_trailing()` 在标题后添加内容，`header_status()` 提供顶部栏右侧内容区；`set_separator_inset(pixels)` 设置上下水平分隔线的外边距。`Theme::list_item(label, icon, action)` 提供带可选图标和内缩分隔线的可聚焦列表项，可直接用于 `VirtualList`。
+
+`Ui::set_animations_enabled(false)` 关闭焦点和控件动效；`Navigator::set_animations_enabled(false)` 还会跳过页面及模态层转场，并应用于后续新页面。加载转圈继续播放。
+
 `ScreenFrame` 是可选的顶部栏、内容区、状态区和底部按键提示组合。先保存 `let content = screen.content();`，再调用 `screen.ui_mut().insert(content, ...)` 添加内容；用 `add_hint` 添加提示，最后通过 `into_ui` 取出页面。普通 `Ui` 页面无需这些部件。
 
 ## 4. 宿主每帧的调用流程
@@ -247,6 +251,8 @@ let theme = base.with_palette(colors);
 
 `ControllerLayout` 支持 `Switch`、`Xbox`、`PlayStation`；`navigation_key` 将实体面键转换为逻辑 `Key::Accept` / `Key::Back`。`Hint::controller`、`Hint::localized` 生成底部提示，`HintSide` 控制左右位置，`on_activate` 使提示可通过触摸激活。
 
+`Localizer::with_static_messages(locale, tables)` 借用 `&'static [StaticLocale]` 应用词条表，各语言的 `messages` 必须按键升序排列，查找使用二分搜索。翻译源文件可在构建阶段生成该表，设备端无需解析或逐词条分配内存。动态 `insert` 词条优先于静态词条，之后使用库内文案及语言回退。
+
 启用 `i18n` 后可使用 `Localizer` 和 `Hint::localized`。`Localizer::new(locale)` 读取编译期打包的语言资源，支持应用词条、实例语言、回退语言和参数替换，不修改全局语言。桌面示例显式开启该功能，使用 `rust-i18n` 保存示例词条，启动时读取 `NIVORA_LANG`。
 
 `insert(locale, key, value)` 添加应用词条；`format(key, &[("name", "值")])` 替换 `{name}`，不会重新解释参数内容。`set_locale` / `set_fallback` 修改当前实例；查找顺序为当前语言及父语言、回退语言及父语言、英文，每种语言先查应用词条再查内置词条，缺失时返回键名。切换语言后由应用更新标签。目前不包含复数和地区格式化规则。
@@ -271,7 +277,7 @@ ImageBackend::upload_image(
 
 `ImageOptions` 控制缩放、对齐、采样和透明度（`0..=255`，默认 `255`）。只设置部分字段时使用 `..Default::default()`。图片控件需要显式布局尺寸；未注册的资源显示占位图形。
 
-`nivora-platform::Frame` 是有序的 `DrawCommand` 列表，包含裁剪、填充、描边、焦点边框、阴影、文字和图片。自定义后端实现 `TextMeasurer` 与 `RenderBackend<Target>`；如需图片，还要实现 `ImageBackend<Context>`。`TextMeasurer::measure_text(text, style, max_width)` 接收 `TextStyle`，其中包含字号、`FontRole` 和对齐方式。测量与绘制须使用相同字体和排版规则。`nivora-text::TextLayout::buffer` 使用同一 `TextStyle` 创建排版结果，两个现有后端都复用这套排版和显示列表。
+`nivora-platform::Frame` 是有序的 `DrawCommand` 列表，包含裁剪、填充、描边、焦点边框、阴影、文字和图片。自定义后端实现 `TextMeasurer` 与 `RenderBackend<Target>`；如需图片，还要实现 `ImageBackend<Context>`。`TextMeasurer::measure_text(text, style, max_width)` 接收 `TextStyle`，其中包含字号、`FontRole` 和对齐方式。测量与绘制须使用相同字体和排版规则。`nivora-text::TextLayout::buffer` 使用同一 `TextStyle` 创建排版结果，默认后端复用这套排版和显示列表；可选的 ab_glyph 后端提供相互匹配的文字测量与光栅化。
 
 使用 GLES2 时，宿主先创建 `glow::Context`，设为当前上下文，绑定目标帧缓冲，并负责交换缓冲。创建一个当前上下文作用域，渲染器借用这个作用域：
 
@@ -296,6 +302,25 @@ renderer.render(&frame)?;
 后端将当前帧缓冲清为黑色，并修改视口、混合、裁剪、纹理、缓冲和顶点属性状态，不会恢复旧状态。帧缓冲尺寸至少应为 `frame.size`。图片上传使用 RGBA8；文字光栅化到可复用的字形图集。通过 `Gles2Options` 可按设备显存设置图集页尺寸和缓存页数，默认页尺寸为 1024×1024 RGBA8，缓存目标为四页；单帧需要更多字形时可临时超过这一数量，后续帧不再使用的多余页面会被释放。`glyph_atlas_pages()` 返回当前分配页数。着色器使用 GLSL ES 1.00，无需 ES3 功能。
 
 渲染器不能比借用的 `Gles2Target` 活得更久，也不能跨线程移动。宿主应在这两个对象离开作用域后解除绑定或销毁上下文。使用通用后端 trait 时，GLES2 的目标参数为 `()`，即 `RenderBackend::render(&mut renderer, (), &frame)` 和 `ImageBackend::upload_image(&mut renderer, (), "cover", image)`。
+
+### 使用 ab_glyph 和显式字体
+
+没有系统字体服务或 mmap 的设备可选择此后端：
+
+~~~toml
+nivora-render-gles2 = { version = "0.1", default-features = false, features = ["ab-glyph"] }
+~~~
+
+~~~rust,ignore
+let target = unsafe { Gles2Target::new(&gl) };
+let mut renderer = Gles2Renderer::with_ab_glyph_font(&target, font_bytes)?;
+~~~
+
+`with_ab_glyph_font_and_options` 还可传入 `Gles2Options`。无效字体返回 `Gles2Error::Font`。后端使用调用者提供的正文字体及库内置的手柄提示字体；测量与绘制共用字距、Unicode 换行机会、按字素边界处理的超长内容换行、基线和对齐规则。支持拉丁字母、中日韩等从左到右的轮廓文字。复杂文字整形、双向排版、彩色 emoji 和自动系统字体回退仍需默认的 `cosmic` 后端。
+
+显式 ab_glyph 构造函数在两种 feature 同时开启时也选择 ab_glyph。只开启 `ab-glyph` 时，`with_body_font` 同样使用它，并忽略字体家族名称；不提供字体的 `new` / `new_with_options` 返回字体错误。应在渲染器依赖链上关闭默认 feature，避免引入 cosmic-text、fontdb 和 memmap2。`nivora-text` 的 `ab-glyph` feature 也可单独使用，导出 `AbGlyphText`。现有 wgpu 渲染仍使用 `TextLayout` 和 cosmic-text。
+
+宿主在 `handle` 之外派发快捷操作前，可检查 `Navigator::is_modal_active()` 和 `accepts_input()`，避免快捷键或虚拟列表导航穿过模态窗口及其退出动画。
 
 ## 错误与示例
 

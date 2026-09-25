@@ -68,3 +68,31 @@ fn face_positions_and_back_prompts_follow_controller_layout() {
         Some(Key::Back)
     );
 }
+
+#[cfg(feature = "i18n")]
+#[test]
+fn static_catalogs_support_overrides_language_fallback_and_parameters() {
+    use nivora_ui::StaticLocale;
+    static TABLES: &[StaticLocale] = &[
+        StaticLocale {
+            locale: "en",
+            messages: &[("count", "{n} games"), ("title", "Library")],
+        },
+        StaticLocale {
+            locale: "zh",
+            messages: &[("title", "游戏库")],
+        },
+    ];
+    let mut l = Localizer::with_static_messages("zh-Hans", TABLES);
+    l.set_fallback("en");
+    assert_eq!(l.text("title"), "游戏库");
+    assert_eq!(l.format("count", &[("n", "17")]), "17 games");
+    assert_eq!(l.text("hint.back"), "返回");
+    l.insert("zh", "title", "覆盖");
+    assert_eq!(l.text("title"), "覆盖");
+    let mut clone = l.clone();
+    clone.set_locale("en-GB");
+    assert_eq!(clone.text("title"), "Library");
+    assert_eq!(l.text("title"), "覆盖");
+    assert_eq!(clone.text("missing"), "missing");
+}

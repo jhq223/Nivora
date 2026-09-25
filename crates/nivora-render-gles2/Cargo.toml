@@ -5,10 +5,15 @@ edition.workspace = true
 license.workspace = true
 description = "OpenGL ES 2 renderer for Nivora display lists"
 
+[features]
+default = ["cosmic"]
+cosmic = ["nivora-text/cosmic", "dep:cosmic-text"]
+ab-glyph = ["nivora-text/ab-glyph"]
+
 [dependencies]
 nivora-platform = { path = "../nivora-platform" }
-nivora-text = { path = "../nivora-text" }
-cosmic-text.workspace = true
+nivora-text = { path = "../nivora-text", default-features = false }
+cosmic-text = { workspace = true, optional = true }
 glow.workspace = true
 bytemuck.workspace = true
 

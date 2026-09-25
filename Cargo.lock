@@ -1198,8 +1198,11 @@ dependencies = [
 name = "nivora-text"
 version = "0.1.0"
 dependencies = [
+ "ab_glyph",
  "cosmic-text",
  "nivora-platform",
+ "unicode-linebreak",
+ "unicode-segmentation",
 ]
 
 [[package]]

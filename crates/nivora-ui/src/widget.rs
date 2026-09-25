@@ -80,6 +80,12 @@ pub enum WidgetKind<Action> {
         label: String,
         action: Action,
     },
+    /// An action row with an optional leading image, suitable for virtual lists.
+    ListItem {
+        label: String,
+        icon: Option<String>,
+        action: Action,
+    },
     Choice {
         label: String,
         selected: bool,
@@ -154,7 +160,9 @@ impl<Action> WidgetKind<Action> {
             Self::TextInput { state, .. } => Some(state.display()),
             Self::Label(text) => Some(text),
             Self::PromptHint { label, .. } => Some(label),
-            Self::Button { label, .. } | Self::Choice { label, .. } => Some(label),
+            Self::Button { label, .. }
+            | Self::ListItem { label, .. }
+            | Self::Choice { label, .. } => Some(label),
             Self::Toggle { label, .. }
             | Self::Checkbox { label, .. }
             | Self::SelectorCell { label, .. }
@@ -167,7 +175,9 @@ impl<Action> WidgetKind<Action> {
         match self {
             #[cfg(feature = "text-input")]
             Self::TextInput { action, .. } => Some(action),
-            Self::Button { action, .. } | Self::Choice { action, .. } => Some(action),
+            Self::Button { action, .. }
+            | Self::ListItem { action, .. }
+            | Self::Choice { action, .. } => Some(action),
             Self::Toggle { action, .. }
             | Self::Checkbox { action, .. }
             | Self::SelectorCell { action, .. }
@@ -247,6 +257,18 @@ impl<Action> WidgetSpec<Action> {
             end: span(rows.max(1)),
         };
         self
+    }
+
+    pub fn list_item(label: impl Into<String>, icon: Option<String>, action: Action) -> Self {
+        Self {
+            kind: WidgetKind::ListItem {
+                label: label.into(),
+                icon,
+                action,
+            },
+            layout: Style::default(),
+            appearance: Appearance::default(),
+        }
     }
 
     pub fn prompt_hint(icon: char, label: impl Into<String>, action: Option<Action>) -> Self {
@@ -510,6 +532,8 @@ pub struct Appearance {
     pub selection_bar: Option<Color>,
     /// Whether a scroll container paints its position indicator.
     pub scroll_indicator: bool,
+    /// Optional separator along the bottom of a list item.
+    pub separator_color: Option<Color>,
 }
 
 impl Default for Appearance {
@@ -541,6 +565,7 @@ impl Default for Appearance {
             slider_colors: None,
             selection_bar: None,
             scroll_indicator: true,
+            separator_color: None,
         }
     }
 }
@@ -649,6 +674,12 @@ pub(crate) struct Widget<Action> {
 }
 
 impl<Action> Widget<Action> {
+    pub(crate) fn list_item_icon_size(&self) -> f32 {
+        (self.rect.height - 16.0)
+            .max(0.0)
+            .min((self.rect.width - 40.0).max(0.0))
+    }
+
     pub(crate) fn measure_text(&self, measurer: &impl TextMeasurer, width: Option<f32>) -> Size {
         let key = width.map(f32::to_bits);
         {

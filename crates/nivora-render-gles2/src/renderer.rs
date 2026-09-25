@@ -1,12 +1,11 @@
 use std::{collections::HashMap, error::Error, fmt};
 
-use cosmic_text::SwashCache;
+use crate::text_backend::TextEngine;
 use glow::HasContext;
 use nivora_platform::{
     Color, DrawCommand, Frame, ImageBackend, ImageInterpolation, Point, Rect, RenderBackend,
     RgbaImage, Size, TextMeasurer,
 };
-use nivora_text::TextLayout;
 
 use crate::{
     geometry::{
@@ -22,6 +21,7 @@ use crate::{
 
 #[derive(Debug)]
 pub enum Gles2Error {
+    Font(String),
     Resource(String),
     GlOperation {
         operation: &'static str,
@@ -44,6 +44,7 @@ pub enum Gles2Error {
 impl fmt::Display for Gles2Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Font(message) => write!(f, "Font: {message}"),
             Self::Resource(message) => write!(f, "OpenGL resource: {message}"),
             Self::GlOperation { operation, code } => {
                 write!(f, "OpenGL {operation} failed: 0x{code:x}")
@@ -350,8 +351,7 @@ struct ImageResource {
 /// early returns and unwinding, while the borrowed context scope is current.
 pub struct Gles2Renderer<'gl> {
     target: &'gl Gles2Target<'gl>,
-    layout: TextLayout,
-    swash: SwashCache,
+    layout: TextEngine,
     atlas: GlyphAtlas,
     text_cache: HashMap<TextKey, CachedText>,
     frame_index: u64,
@@ -376,7 +376,7 @@ impl<'gl> Gles2Renderer<'gl> {
         target: &'gl Gles2Target<'gl>,
         options: Gles2Options,
     ) -> Result<Self, Gles2Error> {
-        Self::new_with_layout(target, TextLayout::new(), options)
+        Self::new_with_layout(target, TextEngine::system()?, options)
     }
 
     /// Uses the same application font for measurement and drawing.
@@ -395,12 +395,31 @@ impl<'gl> Gles2Renderer<'gl> {
         family: impl Into<String>,
         options: Gles2Options,
     ) -> Result<Self, Gles2Error> {
-        Self::new_with_layout(target, TextLayout::with_body_font(data, family), options)
+        Self::new_with_layout(target, TextEngine::with_body_font(data, family)?, options)
+    }
+
+    /// Uses caller-provided font bytes and ab_glyph, even when both text features
+    /// are enabled. This path never creates a system font database.
+    #[cfg(feature = "ab-glyph")]
+    pub fn with_ab_glyph_font(
+        target: &'gl Gles2Target<'gl>,
+        data: Vec<u8>,
+    ) -> Result<Self, Gles2Error> {
+        Self::with_ab_glyph_font_and_options(target, data, Gles2Options::default())
+    }
+
+    #[cfg(feature = "ab-glyph")]
+    pub fn with_ab_glyph_font_and_options(
+        target: &'gl Gles2Target<'gl>,
+        data: Vec<u8>,
+        options: Gles2Options,
+    ) -> Result<Self, Gles2Error> {
+        Self::new_with_layout(target, TextEngine::ab(data)?, options)
     }
 
     fn new_with_layout(
         target: &'gl Gles2Target<'gl>,
-        layout: TextLayout,
+        layout: TextEngine,
         options: Gles2Options,
     ) -> Result<Self, Gles2Error> {
         // SAFETY: the borrowed target guarantees a current context for this scope.
@@ -468,7 +487,6 @@ impl<'gl> Gles2Renderer<'gl> {
         Ok(Self {
             target,
             layout,
-            swash: SwashCache::new(),
             atlas,
             text_cache: HashMap::new(),
             frame_index: 0,
@@ -758,40 +776,33 @@ impl<'gl> Gles2Renderer<'gl> {
             align,
             font,
         };
-        let cached = self.text_cache.entry(key).or_insert_with(|| {
-            let mut fonts = self.layout.font_system_mut();
-            CachedText {
-                buffer: TextLayout::buffer(
-                    &mut fonts,
-                    text,
-                    nivora_platform::TextStyle {
-                        font_size,
-                        font,
-                        align,
-                    },
-                    Some(bounds.width),
-                ),
-                last_used: self.frame_index,
-            }
+        let cached = self.text_cache.entry(key).or_insert_with(|| CachedText {
+            buffer: self.layout.prepare(
+                text,
+                nivora_platform::TextStyle {
+                    font_size,
+                    font,
+                    align,
+                },
+                bounds.width,
+            ),
+            last_used: self.frame_index,
         });
         cached.last_used = self.frame_index;
-        let mut fonts = self.layout.font_system_mut();
-        for run in cached.buffer.layout_runs() {
-            for glyph in run.glyphs {
-                let physical = glyph.physical((bounds.x, bounds.y + run.line_y), 1.0);
-                let Some(raster) = self.atlas.get_or_upload(
-                    gl,
-                    &mut fonts,
-                    &mut self.swash,
-                    physical.cache_key,
-                )?
+        cached.buffer.for_each_glyph(
+            Point {
+                x: bounds.x,
+                y: bounds.y,
+            },
+            |glyph| {
+                let Some(raster) = self.atlas.get_or_upload(gl, &mut self.layout, glyph.key)?
                 else {
-                    continue;
+                    return Ok(());
                 };
                 let quad = ImageQuad {
                     rect: Rect {
-                        x: (physical.x + raster.left) as f32,
-                        y: (physical.y - raster.top) as f32,
+                        x: glyph.x + raster.left as f32,
+                        y: glyph.y - raster.top as f32,
                         width: raster.width as f32,
                         height: raster.height as f32,
                     },
@@ -808,8 +819,9 @@ impl<'gl> Gles2Renderer<'gl> {
                     ]
                 };
                 geometry.image(quad, raster.texture, ImageInterpolation::Linear, tint, clip);
-            }
-        }
+                Ok(())
+            },
+        )?;
         Ok(())
     }
 

@@ -391,6 +391,22 @@ impl Theme {
             })
     }
 
+    /// A focusable list row with an optional image and an inset separator.
+    pub fn list_item<Action>(
+        &self,
+        label: impl Into<String>,
+        icon: Option<String>,
+        action: Action,
+    ) -> WidgetSpec<Action> {
+        let mut appearance = self.cell_appearance();
+        appearance.font_size = 22.0;
+        appearance.text_flow = crate::TextFlow::SingleLine;
+        appearance.separator_color = Some(self.colors.separator);
+        WidgetSpec::list_item(label, icon, action)
+            .layout(Self::control_layout(60.0))
+            .appearance(appearance)
+    }
+
     /// A detail row whose typed action can open a dropdown.
     pub fn selector_cell<Action>(
         &self,

@@ -5,6 +5,14 @@ edition.workspace = true
 license.workspace = true
 description = "Backend-neutral text shaping and measurement for Nivora"
 
+[features]
+default = ["cosmic"]
+cosmic = ["dep:cosmic-text"]
+ab-glyph = ["dep:ab_glyph", "dep:unicode-linebreak", "dep:unicode-segmentation"]
+
 [dependencies]
 nivora-platform = { path = "../nivora-platform" }
-cosmic-text.workspace = true
+cosmic-text = { workspace = true, optional = true }
+ab_glyph = { version = "0.2.32", default-features = false, features = ["std"], optional = true }
+unicode-linebreak = { version = "0.1.5", optional = true }
+unicode-segmentation = { workspace = true, optional = true }

@@ -34,6 +34,10 @@ mod geometry;
 mod image;
 mod renderer;
 mod text;
+mod text_backend;
+
+#[cfg(not(any(feature = "cosmic", feature = "ab-glyph")))]
+compile_error!("enable a text backend: cosmic (default) or ab-glyph");
 
 pub use glow;
 pub use renderer::{Gles2Error, Gles2Options, Gles2Renderer, Gles2Target};

@@ -454,6 +454,35 @@ impl<Action> Ui<Action> {
                     });
                 }
             }
+            WidgetKind::ListItem { icon, .. } => {
+                if let Some(asset) = icon {
+                    let side = widget.list_item_icon_size();
+                    commands.push(DrawCommand::Image {
+                        rect: Rect {
+                            x: rect.x + 12.0,
+                            y: rect.y + (rect.height - side) / 2.0,
+                            width: side,
+                            height: side,
+                        },
+                        asset: asset.clone(),
+                        options: nivora_platform::ImageOptions::default(),
+                    });
+                }
+                if let Some(color) = widget.appearance.separator_color {
+                    commands.push(DrawCommand::StrokeLine {
+                        from: Point {
+                            x: rect.x + 12.0,
+                            y: rect.y + rect.height - 0.5,
+                        },
+                        to: Point {
+                            x: rect.x + (rect.width - 12.0).max(12.0),
+                            y: rect.y + rect.height - 0.5,
+                        },
+                        color,
+                        width: 1.0,
+                    });
+                }
+            }
             WidgetKind::SelectorCell { detail, .. } => {
                 commands.push(DrawCommand::Text {
                     bounds: Rect {
@@ -609,7 +638,11 @@ impl<Action> Ui<Action> {
                 blur: 7.0,
                 offset_y: 1.0,
             });
-            if let Some(mut glow) = widget.appearance.focus_glow {
+            if let Some(mut glow) = widget
+                .appearance
+                .focus_glow
+                .filter(|_| self.animations_enabled)
+            {
                 glow.a =
                     (f32::from(glow.a) * (1.0 - (1.0 - self.focus_fade).powi(2))).round() as u8;
                 commands.push(DrawCommand::FocusRing {

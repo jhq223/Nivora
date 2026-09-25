@@ -2,11 +2,20 @@
 
 use std::collections::BTreeMap;
 
+/// A compiled application catalog. Entries must be sorted by key in ascending order.
+/// Strings and the table remain borrowed for the lifetime of the application.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StaticLocale {
+    pub locale: &'static str,
+    pub messages: &'static [(&'static str, &'static str)],
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Localizer {
     locale: String,
     fallback: String,
     messages: BTreeMap<String, BTreeMap<String, String>>,
+    static_messages: &'static [StaticLocale],
 }
 
 impl Default for Localizer {
@@ -21,6 +30,19 @@ impl Localizer {
             locale: locale.into(),
             fallback: "en-US".into(),
             messages: BTreeMap::new(),
+            static_messages: &[],
+        }
+    }
+
+    /// Borrow compiled catalogs without parsing or copying their entries.
+    /// `insert` entries take precedence over these application messages.
+    pub fn with_static_messages(
+        locale: impl Into<String>,
+        messages: &'static [StaticLocale],
+    ) -> Self {
+        Self {
+            static_messages: messages,
+            ..Self::new(locale)
         }
     }
 
@@ -34,6 +56,14 @@ impl Localizer {
             while let Some(locale) = current {
                 if let Some(value) = self.messages.get(locale).and_then(|table| table.get(key)) {
                     return value.clone();
+                }
+                if let Some(table) = self
+                    .static_messages
+                    .iter()
+                    .find(|table| table.locale == locale)
+                    && let Ok(index) = table.messages.binary_search_by_key(&key, |&(key, _)| key)
+                {
+                    return table.messages[index].1.to_owned();
                 }
                 if let Some(value) = crate::_rust_i18n_backend_translate(locale, key) {
                     return value.into_owned();

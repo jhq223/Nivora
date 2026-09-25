@@ -43,7 +43,7 @@ pub use text_input::TextInputState;
 pub use dialog::Dialog;
 pub use dropdown::Dropdown;
 #[cfg(feature = "i18n")]
-pub use i18n::Localizer;
+pub use i18n::{Localizer, StaticLocale};
 
 #[cfg(feature = "i18n")]
 rust_i18n::i18n!("locales", fallback = "en-US");

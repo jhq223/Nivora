@@ -144,6 +144,7 @@ pub struct Navigator<Action> {
     exiting: Option<ExitingPage<Action>>,
     outside_press: bool,
     notifications: NotificationCenter,
+    animations_enabled: bool,
 }
 
 impl<Action> Navigator<Action> {
@@ -165,6 +166,21 @@ impl<Action> Navigator<Action> {
             exiting: None,
             outside_press: false,
             notifications: NotificationCenter::default(),
+            animations_enabled: true,
+        }
+    }
+
+    /// Enables decorative control and page motion; spinners remain active.
+    pub fn set_animations_enabled(&mut self, enabled: bool) {
+        self.animations_enabled = enabled;
+        for page in &mut self.pages {
+            page.ui.set_animations_enabled(enabled);
+            if !enabled {
+                page.entrance = None;
+            }
+        }
+        if !enabled {
+            self.exiting = None;
         }
     }
 
@@ -182,6 +198,24 @@ impl<Action> Navigator<Action> {
 
     pub fn depth(&self) -> usize {
         self.pages.len()
+    }
+
+    /// Whether a modal owns the active input layer. Host shortcuts should not
+    /// dispatch screen actions while this is true.
+    pub fn is_modal_active(&self) -> bool {
+        matches!(
+            self.pages.last().map(|page| page.mode),
+            Some(PageMode::Modal { .. })
+        )
+    }
+
+    /// False while a dismissed modal still covers the underlying page. Hosts
+    /// can use this for shortcuts and virtual-list navigation before `handle`.
+    pub fn accepts_input(&self) -> bool {
+        !self
+            .exiting
+            .as_ref()
+            .is_some_and(|page| matches!(page.page.mode, PageMode::Modal { .. }))
     }
 
     pub fn active(&self) -> &Ui<Action> {
@@ -217,6 +251,9 @@ impl<Action> Navigator<Action> {
     /// Slides a fully opaque screen into place over 140 ms without drawing old content.
     pub fn push_screen_animated(&mut self, ui: Ui<Action>) {
         self.push_screen(ui);
+        if !self.animations_enabled {
+            return;
+        }
         self.pages.last_mut().expect("screen was pushed").entrance = Some(Entrance {
             progress: 0.0,
             offset_y: 8.0,
@@ -227,6 +264,7 @@ impl<Action> Navigator<Action> {
 
     pub fn push_with_options(&mut self, mut ui: Ui<Action>, options: PageOptions) {
         self.exiting = None;
+        ui.set_animations_enabled(self.animations_enabled);
         if !self.active().focus_visible() {
             ui.set_focus_visible(false);
         }
@@ -248,6 +286,9 @@ impl<Action> Navigator<Action> {
     /// Replaces a screen with a 140 ms slide, keeping its content fully opaque.
     pub fn replace_animated(&mut self, ui: Ui<Action>) {
         self.replace(ui);
+        if !self.animations_enabled {
+            return;
+        }
         self.pages.last_mut().expect("screen exists").entrance = Some(Entrance {
             progress: 0.0,
             offset_y: 8.0,
@@ -269,6 +310,7 @@ impl<Action> Navigator<Action> {
 
     pub fn replace_with_options(&mut self, mut ui: Ui<Action>, options: PageOptions) -> Ui<Action> {
         self.exiting = None;
+        ui.set_animations_enabled(self.animations_enabled);
         if !self.active().focus_visible() {
             ui.set_focus_visible(false);
         }
@@ -342,6 +384,7 @@ impl<Action> Navigator<Action> {
     ) {
         self.exiting = None;
         self.outside_press = false;
+        ui.set_animations_enabled(self.animations_enabled);
         if !self.active().focus_visible() {
             ui.set_focus_visible(false);
         }
@@ -353,7 +396,7 @@ impl<Action> Navigator<Action> {
                 cancelable,
                 dismiss_on_outside_tap,
             },
-            entrance: Some(Entrance {
+            entrance: self.animations_enabled.then_some(Entrance {
                 progress: 0.0,
                 offset_y,
                 duration,
@@ -370,6 +413,9 @@ impl<Action> Navigator<Action> {
             return false;
         }
         let mut page = self.pages.pop().expect("checked above");
+        if !self.animations_enabled {
+            return true;
+        }
         if matches!(page.mode, PageMode::Screen { .. }) && !page.translucent {
             self.pages.last_mut().expect("root remains").entrance = Some(Entrance {
                 progress: 0.0,
@@ -488,11 +534,7 @@ impl<Action> Navigator<Action> {
     where
         Action: Clone,
     {
-        if self
-            .exiting
-            .as_ref()
-            .is_some_and(|exiting| matches!(exiting.page.mode, PageMode::Modal { .. }))
-        {
+        if !self.accepts_input() {
             return None;
         }
         if let PageMode::Modal {

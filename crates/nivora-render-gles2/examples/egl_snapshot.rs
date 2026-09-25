@@ -260,6 +260,58 @@ mod tests {
     use super::*;
     use nivora_platform::{Color, DrawCommand, FontRole, Frame, ImageOptions, Rect, TextAlign};
 
+    #[cfg(feature = "ab-glyph")]
+    #[test]
+    #[ignore = "requires an EGL/GLES2 implementation"]
+    fn egl_ab_glyph_uses_explicit_font_and_reuses_the_atlas() -> Result<(), Box<dyn Error>> {
+        with_egl_context(128, 64, |gl| {
+            let target = unsafe { Gles2Target::new(gl) };
+            let font = include_bytes!("../../../assets/fonts/promptfont-subset.ttf").to_vec();
+            let mut renderer = Gles2Renderer::with_ab_glyph_font(&target, font)?;
+            assert!(Gles2Renderer::with_ab_glyph_font(&target, vec![0; 8]).is_err());
+            let frame = Frame {
+                size: Size {
+                    width: 128.0,
+                    height: 64.0,
+                },
+                commands: vec![DrawCommand::Text {
+                    bounds: Rect {
+                        x: 8.0,
+                        y: 8.0,
+                        width: 112.0,
+                        height: 48.0,
+                    },
+                    text: "\u{21e3}\u{21e2}".into(),
+                    font_size: 28.0,
+                    color: Color::WHITE,
+                    align: TextAlign::Center,
+                    font: FontRole::PromptIcon,
+                }],
+            };
+            renderer.render(&frame)?;
+            assert_eq!(renderer.glyph_atlas_pages(), 1);
+            for _ in 0..3 {
+                renderer.render(&frame)?;
+            }
+            assert_eq!(renderer.glyph_atlas_pages(), 1);
+            let mut pixels = vec![0; 128 * 64 * 4];
+            unsafe {
+                gl.read_pixels(
+                    0,
+                    0,
+                    128,
+                    64,
+                    glow::RGBA,
+                    glow::UNSIGNED_BYTE,
+                    glow::PixelPackData::Slice(Some(&mut pixels)),
+                );
+            }
+            assert!(pixels.chunks_exact(4).filter(|p| p[0] > 128).count() > 50);
+            assert_eq!(unsafe { gl.get_error() }, glow::NO_ERROR);
+            Ok(())
+        })
+    }
+
     #[test]
     #[ignore = "requires NIVORA_EGL_LIBRARY and an EGL/GLES2 implementation"]
     fn egl_drop_releases_resources_on_error_and_unwind() -> Result<(), Box<dyn Error>> {
@@ -608,6 +660,171 @@ mod tests {
                 .filter(|&(x, y)| pixel(x, y)[0] < 180)
                 .count();
             assert!(ink > 20, "text glyph was not drawn");
+            Ok(())
+        })
+    }
+    #[cfg(feature = "ab-glyph")]
+    #[test]
+    #[ignore = "requires an EGL/GLES2 implementation"]
+    fn egl_round_controls_and_modal_surfaces_preserve_coverage_and_alpha()
+    -> Result<(), Box<dyn Error>> {
+        use nivora_ui::{Dialog, Dropdown, Navigator, Ui};
+        with_egl_context(960, 544, |gl| {
+            let target = unsafe { Gles2Target::new(gl) };
+            let font = include_bytes!("../../../assets/fonts/promptfont-subset.ttf").to_vec();
+            let mut renderer = Gles2Renderer::with_ab_glyph_font(&target, font)?;
+            let view = Size {
+                width: 960.0,
+                height: 544.0,
+            };
+            let background = Color::rgb(30, 40, 50);
+            let rect = |x, y, width, height| Rect {
+                x,
+                y,
+                width,
+                height,
+            };
+            let pixel = |x, y| {
+                let mut rgba = [0; 4];
+                unsafe {
+                    gl.read_pixels(
+                        x,
+                        543 - y,
+                        1,
+                        1,
+                        glow::RGBA,
+                        glow::UNSIGNED_BYTE,
+                        glow::PixelPackData::Slice(Some(&mut rgba)),
+                    );
+                }
+                rgba
+            };
+            let close = |actual: [u8; 4], expected: [u8; 4]| {
+                assert!(
+                    actual
+                        .iter()
+                        .zip(expected)
+                        .all(|(&a, b)| a.abs_diff(b) <= 2),
+                    "pixel {actual:?}, expected {expected:?}"
+                );
+            };
+            let commands = vec![
+                DrawCommand::FillRect {
+                    rect: rect(0.0, 0.0, 960.0, 544.0),
+                    color: background,
+                },
+                DrawCommand::FillRoundedRect {
+                    rect: rect(824.0, 300.0, 48.0, 24.0),
+                    color: Color::rgb(64, 128, 224),
+                    radius: 12.0,
+                },
+                DrawCommand::FillRoundedRect {
+                    rect: rect(851.0, 303.0, 18.0, 18.0),
+                    color: Color::WHITE,
+                    radius: 9.0,
+                },
+                DrawCommand::FillRoundedRect {
+                    rect: rect(885.0, 108.0, 6.0, 72.0),
+                    color: Color {
+                        a: 148,
+                        ..Color::WHITE
+                    },
+                    radius: 3.0,
+                },
+                DrawCommand::StrokeRoundedRect {
+                    rect: rect(830.0, 350.0, 28.0, 28.0),
+                    color: Color::WHITE,
+                    radius: 14.0,
+                    width: 1.5,
+                },
+                DrawCommand::FillRoundedRect {
+                    rect: rect(50.0, 100.0, 700.0, 200.0),
+                    color: Color {
+                        a: 128,
+                        ..Color::rgb(230, 100, 70)
+                    },
+                    radius: 16.0,
+                },
+            ];
+            renderer.render(&Frame {
+                size: view,
+                commands,
+            })?;
+            close(pixel(831, 312), [64, 128, 224, 255]);
+            close(pixel(860, 312), [255; 4]);
+            close(pixel(824, 300), [30, 40, 50, 255]);
+            for y in [110, 125, 145, 175] {
+                close(pixel(888, y), [161, 165, 169, 255]);
+            }
+            assert!(
+                pixel(830, 364)[0] >= 230,
+                "rounded outline must remain visible"
+            );
+            close(pixel(844, 364), [30, 40, 50, 255]);
+            // A single alpha blend throughout the fan, including shared triangle edges.
+            for y in [125, 150, 175, 200, 225, 250, 275] {
+                for x in [75, 150, 300, 400, 500, 650, 725] {
+                    close(pixel(x, y), [130, 70, 60, 255]);
+                }
+            }
+            for theme in [Theme::dark(), Theme::light()] {
+                let red = Color::rgb(200, 40, 60);
+                let mut nav = Navigator::new(Ui::new(red)?);
+                nav.set_animations_enabled(false);
+                for dropdown in [true, false] {
+                    if dropdown {
+                        nav.push_dropdown(
+                            theme,
+                            Dropdown::new().option("First", 0_u8).option("Second", 1),
+                        )?;
+                    } else {
+                        nav.push_dialog(
+                            theme,
+                            Dialog::new("Quit?").button("Cancel", 0).button("Exit", 1),
+                        )?;
+                    }
+                    nav.layout(view, &renderer)?;
+                    let frame = nav.frame();
+                    let panel = frame
+                        .commands
+                        .iter()
+                        .find_map(|command| match command {
+                            DrawCommand::FillRoundedRect { rect, color, .. }
+                                if *color == theme.colors.surface && rect.width > 300.0 =>
+                            {
+                                Some(*rect)
+                            }
+                            _ => None,
+                        })
+                        .expect("opaque modal surface");
+                    renderer.render(&frame)?;
+                    close(
+                        pixel((panel.x + 6.0) as i32, (panel.y + 24.0) as i32),
+                        [
+                            theme.colors.surface.r,
+                            theme.colors.surface.g,
+                            theme.colors.surface.b,
+                            255,
+                        ],
+                    );
+                    let scrim = if dropdown {
+                        0.0
+                    } else {
+                        f32::from(theme.colors.backdrop.a) / 255.0
+                    };
+                    close(
+                        pixel(10, 10),
+                        [
+                            (200.0 * (1.0 - scrim)).round() as u8,
+                            (40.0 * (1.0 - scrim)).round() as u8,
+                            (60.0 * (1.0 - scrim)).round() as u8,
+                            255,
+                        ],
+                    );
+                    nav.pop();
+                }
+            }
+            assert_eq!(unsafe { gl.get_error() }, glow::NO_ERROR);
             Ok(())
         })
     }

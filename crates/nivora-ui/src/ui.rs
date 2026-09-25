@@ -38,6 +38,7 @@ pub struct Ui<Action> {
     scrollbar_drag: Option<ScrollbarDrag>,
     viewport: Size,
     layout_dirty: bool,
+    animations_enabled: bool,
     focus_fade: f32,
     focus_phase: f32,
     spinner_phase: f32,
@@ -224,6 +225,7 @@ impl<Action> Ui<Action> {
             scrollbar_drag: None,
             viewport: Size::default(),
             layout_dirty: true,
+            animations_enabled: true,
             focus_fade: 1.0,
             focus_phase: 0.0,
             spinner_phase: 0.0,
@@ -327,7 +329,8 @@ impl<Action> Ui<Action> {
             self.marquee_checked = None;
             self.marquee = None;
         }
-        if self.focused.is_some_and(|previous| previous != id)
+        if self.animations_enabled
+            && self.focused.is_some_and(|previous| previous != id)
             && self.viewport.width > 0.0
             && self.viewport.height > 0.0
         {
@@ -339,6 +342,19 @@ impl<Action> Ui<Action> {
             self.ensure_focus_visible(id);
         }
         Ok(())
+    }
+
+    /// Disables decorative motion. Loading spinners continue to indicate work.
+    pub fn set_animations_enabled(&mut self, enabled: bool) {
+        self.animations_enabled = enabled;
+        if !enabled {
+            self.focus_fade = 1.0;
+            self.focus_shake = None;
+            self.toggle_motion = None;
+            self.click_motion = None;
+            self.marquee = None;
+        }
+        self.marquee_checked = None;
     }
 
     /// Advances visual effects without changing layout or widget state.
@@ -369,9 +385,10 @@ impl<Action> Ui<Action> {
                 self.click_motion = None;
             }
         }
-        let animated_focus = self.focused.is_some_and(|id| {
-            self.focus_visible && self.widgets[id.0].appearance.focus_glow.is_some()
-        });
+        let animated_focus = self.animations_enabled
+            && self.focused.is_some_and(|id| {
+                self.focus_visible && self.widgets[id.0].appearance.focus_glow.is_some()
+            });
         if animated_focus {
             self.focus_phase =
                 (self.focus_phase + seconds).rem_euclid(std::f32::consts::TAU * 0.375);
@@ -397,6 +414,20 @@ impl<Action> Ui<Action> {
     fn text_bounds(&self, id: WidgetId) -> Rect {
         let widget = &self.widgets[id.0];
         let rect = widget.rect;
+        if let WidgetKind::ListItem { icon, .. } = &widget.kind {
+            let left = if icon.is_some() {
+                28.0 + widget.list_item_icon_size()
+            } else {
+                16.0
+            };
+            let line = widget.appearance.font_size * 1.25;
+            return Rect {
+                x: rect.x + left,
+                y: rect.y + ((rect.height - line) / 2.0).max(0.0),
+                width: (rect.width - left - 16.0).max(0.0),
+                height: line.min(rect.height),
+            };
+        }
         let (text_width, text_height) = match widget.kind {
             WidgetKind::Toggle { .. } => (rect.width - 78.0, rect.height),
             WidgetKind::SelectorCell { .. } => (rect.width * 0.55, rect.height),
@@ -433,6 +464,10 @@ impl<Action> Ui<Action> {
     }
 
     fn refresh_marquee(&mut self) {
+        if !self.animations_enabled {
+            self.marquee = None;
+            return;
+        }
         if self.marquee_checked == self.focused {
             return;
         }
@@ -515,6 +550,9 @@ impl<Action> Ui<Action> {
     }
 
     fn shake_focus(&mut self, id: WidgetId, direction: nivora_platform::Key) {
+        if !self.animations_enabled {
+            return;
+        }
         self.focus_shake = Some(FocusShake {
             id,
             direction,
@@ -755,7 +793,9 @@ impl<Action> Ui<Action> {
         }
         match &mut widget.kind {
             WidgetKind::Label(label) => *label = text,
-            WidgetKind::Button { label, .. } | WidgetKind::Choice { label, .. } => *label = text,
+            WidgetKind::Button { label, .. }
+            | WidgetKind::ListItem { label, .. }
+            | WidgetKind::Choice { label, .. } => *label = text,
             WidgetKind::Toggle { label, .. }
             | WidgetKind::Checkbox { label, .. }
             | WidgetKind::SelectorCell { label, .. }
@@ -1016,7 +1056,7 @@ impl<Action> Ui<Action> {
                     .filter(|motion| motion.id == id)
                     .map_or(f32::from(*checked as u8), ToggleMotion::value);
                 *checked = !*checked;
-                self.toggle_motion = Some(ToggleMotion {
+                self.toggle_motion = self.animations_enabled.then_some(ToggleMotion {
                     id,
                     from,
                     to: f32::from(*checked as u8),
@@ -1027,7 +1067,9 @@ impl<Action> Ui<Action> {
             WidgetKind::Slider { .. } => return None,
             _ => {}
         }
-        self.click_motion = Some(ClickMotion { id, progress: 0.0 });
+        self.click_motion = self
+            .animations_enabled
+            .then_some(ClickMotion { id, progress: 0.0 });
         self.action_for(id)
     }
 

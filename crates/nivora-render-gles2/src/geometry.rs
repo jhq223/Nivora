@@ -39,6 +39,10 @@ pub(crate) fn append_shape(
     let c = color_components(color);
     let radius = radius.max(0.0).min(rect.width.min(rect.height) / 2.0);
     let stroke = stroke.max(0.0).min(rect.width.min(rect.height) / 2.0);
+    if radius > 0.0 {
+        append_rounded_shape(vertices, rect, c, radius, stroke, size);
+        return;
+    }
     let v = |x, y, lx, ly| Vertex {
         position: [x, y],
         color: c,
@@ -56,6 +60,115 @@ pub(crate) fn append_shape(
         v(x0, y1, 0.0, rect.height),
     ]);
 }
+
+// Rounded fills/strokes use contours with a one-pixel alpha fringe. Their
+// interiors take the plain-color shader path, including narrow capsules and
+// circles whose radius reaches half the shorter side.
+fn append_rounded_shape(
+    vertices: &mut Vec<Vertex>,
+    rect: Rect,
+    color: [f32; 4],
+    radius: f32,
+    stroke: f32,
+    viewport: Size,
+) {
+    let steps = if radius <= 4.0 {
+        4
+    } else if radius <= 24.0 {
+        8
+    } else {
+        16
+    };
+    let count = 4 * (steps + 1);
+    let half = rect.width.min(rect.height) * 0.5;
+    let contour = |index: usize, inset: f32| {
+        let inset = inset.min(half);
+        let r = (radius - inset).max(0.0);
+        let [cos, sin] = QUARTER_CIRCLE[(index % (steps + 1)) * (16 / steps)];
+        let left = rect.x + inset + r;
+        let top = rect.y + inset + r;
+        let right = rect.x + rect.width - inset - r;
+        let bottom = rect.y + rect.height - inset - r;
+        match index / (steps + 1) {
+            0 => [right + r * sin, top - r * cos],
+            1 => [right + r * cos, bottom + r * sin],
+            2 => [left - r * sin, bottom + r * cos],
+            _ => [left - r * cos, top - r * sin],
+        }
+    };
+    let vertex = |point: [f32; 2], coverage: f32| {
+        let mut color = color;
+        color[3] *= coverage;
+        Vertex {
+            position: [
+                point[0] / viewport.width * 2.0 - 1.0,
+                1.0 - point[1] / viewport.height * 2.0,
+            ],
+            color,
+            local: [0.0; 2],
+            size: [0.0; 2],
+            radius: 0.0,
+            stroke: 0.0,
+        }
+    };
+    let mut band = |outside: f32, inside: f32, outer_alpha: f32, inner_alpha: f32| {
+        for i in 0..count {
+            let next = (i + 1) % count;
+            let a = vertex(contour(i, outside), outer_alpha);
+            let b = vertex(contour(next, outside), outer_alpha);
+            let c = vertex(contour(next, inside), inner_alpha);
+            let d = vertex(contour(i, inside), inner_alpha);
+            vertices.extend_from_slice(&[a, b, c, a, c, d]);
+        }
+    };
+    if stroke > 0.0 && stroke < half {
+        let layers = [
+            -0.5,
+            0.5_f32.min(stroke - 0.5),
+            0.5_f32.max(stroke - 0.5),
+            stroke + 0.5,
+        ];
+        let coverage =
+            |inset: f32| (inset + 0.5).clamp(0.0, 1.0) - (inset + 0.5 - stroke).clamp(0.0, 1.0);
+        for pair in layers.windows(2) {
+            band(pair[0], pair[1], coverage(pair[0]), coverage(pair[1]));
+        }
+    } else {
+        band(-0.5, 0.5, 0.0, 1.0);
+        let center = vertex([rect.x + rect.width * 0.5, rect.y + rect.height * 0.5], 1.0);
+        for i in 0..count {
+            vertices.extend_from_slice(&[
+                center,
+                vertex(contour(i, 0.5), 1.0),
+                vertex(contour((i + 1) % count, 0.5), 1.0),
+            ]);
+        }
+    }
+}
+
+// Quarter-circle samples shared by every rounded contour; no per-frame trigonometry.
+const QUARTER_CIRCLE: [[f32; 2]; 17] = [
+    [1.00000000, 0.00000000],
+    [0.995_184_7, 0.09801714],
+    [0.98078528, 0.19509032],
+    [0.95694034, 0.290_284_7],
+    [0.923_879_5, 0.38268343],
+    [0.88192126, 0.47139674],
+    [0.831_469_6, 0.55557023],
+    [0.77301045, 0.634_393_3],
+    [
+        std::f32::consts::FRAC_1_SQRT_2,
+        std::f32::consts::FRAC_1_SQRT_2,
+    ],
+    [0.634_393_3, 0.77301045],
+    [0.55557023, 0.831_469_6],
+    [0.47139674, 0.88192126],
+    [0.38268343, 0.923_879_5],
+    [0.290_284_7, 0.95694034],
+    [0.19509032, 0.98078528],
+    [0.09801714, 0.995_184_7],
+    [0.00000000, 1.00000000],
+];
 
 pub(crate) fn append_radial_glow(
     vertices: &mut Vec<Vertex>,

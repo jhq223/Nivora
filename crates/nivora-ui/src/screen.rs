@@ -197,6 +197,9 @@ pub struct ScreenFrame<Action> {
     header: WidgetId,
     title: WidgetId,
     subtitle: WidgetId,
+    title_trailing: WidgetId,
+    header_status: WidgetId,
+    separators: [WidgetId; 2],
     content: WidgetId,
     footer: WidgetId,
     hints: WidgetId,
@@ -264,7 +267,21 @@ impl<Action> ScreenFrame<Action> {
                 ..Style::default()
             }),
         )?;
-        let title = ui.insert(heading, theme.label(title, 28.0))?;
+        let title_row = ui.insert(
+            heading,
+            WidgetSpec::row().update_layout(|s| {
+                s.align_items = Some(AlignItems::BASELINE);
+                s.gap.width = LengthPercentage::length(16.0);
+            }),
+        )?;
+        let title = ui.insert(title_row, theme.label(title, 28.0))?;
+        let title_trailing = ui.insert(title_row, WidgetSpec::row())?;
+        let header_status = ui.insert(
+            header_row,
+            WidgetSpec::row().update_layout(|s| {
+                s.align_items = Some(AlignItems::CENTER);
+            }),
+        )?;
         let subtitle = ui.insert(
             heading,
             theme.label("", 15.0).appearance(Appearance {
@@ -274,7 +291,7 @@ impl<Action> ScreenFrame<Action> {
             }),
         )?;
         ui.set_visible(subtitle, false)?;
-        separator(&mut ui, header, theme)?;
+        let header_separator = separator(&mut ui, header, theme)?;
 
         let content = ui.insert(
             root,
@@ -307,7 +324,7 @@ impl<Action> ScreenFrame<Action> {
                 ..Style::default()
             }),
         )?;
-        separator(&mut ui, footer, theme)?;
+        let footer_separator = separator(&mut ui, footer, theme)?;
         let footer_row = ui.insert(
             footer,
             WidgetSpec::row().layout(Style {
@@ -357,6 +374,9 @@ impl<Action> ScreenFrame<Action> {
             header,
             title,
             subtitle,
+            title_trailing,
+            header_status,
+            separators: [header_separator, footer_separator],
             content,
             footer,
             hints,
@@ -379,6 +399,44 @@ impl<Action> ScreenFrame<Action> {
 
     pub fn content(&self) -> WidgetId {
         self.content
+    }
+
+    /// Inline content after the title (for example, an item count).
+    pub fn title_trailing(&self) -> WidgetId {
+        self.title_trailing
+    }
+
+    /// Right-aligned header content.
+    pub fn header_status(&self) -> WidgetId {
+        self.header_status
+    }
+
+    /// Insets both horizontal separators without changing content layout.
+    pub fn set_separator_inset(&mut self, inset: f32) -> Result<(), UiError> {
+        if !inset.is_finite() || inset < 0.0 {
+            return Err(UiError::InvalidWidgetValue {
+                property: "separator inset",
+            });
+        }
+        for id in self.separators {
+            self.ui.set_style(
+                id,
+                Style {
+                    size: Size {
+                        width: Dimension::auto(),
+                        height: Dimension::length(1.0),
+                    },
+                    margin: Rect {
+                        left: LengthPercentageAuto::length(inset),
+                        right: LengthPercentageAuto::length(inset),
+                        ..Rect::zero()
+                    },
+                    flex_shrink: 0.0,
+                    ..Style::default()
+                },
+            )?;
+        }
+        Ok(())
     }
 
     pub fn status(&self) -> WidgetId {
@@ -468,7 +526,11 @@ impl<Action> ScreenFrame<Action> {
     }
 }
 
-fn separator<Action>(ui: &mut Ui<Action>, parent: WidgetId, theme: Theme) -> Result<(), UiError> {
+fn separator<Action>(
+    ui: &mut Ui<Action>,
+    parent: WidgetId,
+    theme: Theme,
+) -> Result<WidgetId, UiError> {
     ui.insert(
         parent,
         WidgetSpec::row()
@@ -484,6 +546,5 @@ fn separator<Action>(ui: &mut Ui<Action>, parent: WidgetId, theme: Theme) -> Res
                 background: Some(theme.colors.applet_separator),
                 ..Appearance::default()
             }),
-    )?;
-    Ok(())
+    )
 }

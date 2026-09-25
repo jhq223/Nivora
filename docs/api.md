@@ -194,6 +194,10 @@ Animated opaque screens move into place over 140 ms. Call `set_screen_transition
 
 Only the top page receives input. `Navigator::handle` returns `NavigationEvent::Action(action)`, `PagePopped`, or `BackAtRoot`. `dismiss` starts an exit animation; `pop` removes a page immediately. `notify` and `notify_on` queue timed, noninteractive messages; `NotificationSide` selects the left or right stack. A new message is measured and becomes visible at the next `layout`. Its timer starts then, so queuing a message between layout and rendering is safe.
 
+`ScreenFrame::title_trailing()` adds small content beside the title; `header_status()` supplies the right-hand header slot. Use `set_separator_inset(pixels)` to inset both horizontal rules. `Theme::list_item(label, icon, action)` provides a focusable row with an optional image asset and an inset separator; it can be used directly as a `VirtualList` item.
+
+`Ui::set_animations_enabled(false)` settles focus and control effects. `Navigator::set_animations_enabled(false)` also skips page and modal transitions and applies to new pages. Loading spinners continue to animate.
+
 `ScreenFrame` is an optional composition with a header, content slot, status slot, and footer hints. Add widgets under `screen.content()` using `screen.ui_mut()`, call `screen.add_hint(...)` as needed, and finish with `into_ui()`. Plain `Ui` pages can omit all of this.
 
 ## 4. Drive layout, input, animation, and rendering
@@ -247,6 +251,8 @@ Both themes enable the animated gradient focus ring by default. `with_animated_f
 
 `ControllerLayout` supports `Switch`, `Xbox`, and `PlayStation`. Its `navigation_key` maps physical face buttons to logical `Key::Accept` / `Key::Back`. `Hint::controller` and `Hint::localized` create footer prompts. `HintSide` controls left/right placement; `on_activate` makes a hint touchable.
 
+`Localizer::with_static_messages(locale, tables)` borrows application catalogs as `&'static [StaticLocale]`. Each catalog's `messages` slice must be sorted by key; lookup uses binary search. Compile translation sources into these tables at build time to avoid device-side parsing and per-entry allocation. Dynamic `insert` entries override static entries, followed by library messages and locale fallback.
+
 Enable `i18n` to use `Localizer` and `Hint::localized`. `Localizer::new(locale)` reads compiled locale tables, supports application entries, per-instance language and fallback settings, and named parameters without changing the global locale. The desktop example explicitly enables this feature, uses `rust-i18n` for its own catalogs, and reads `NIVORA_LANG` at startup.
 
 `insert(locale, key, value)` adds application entries; `format(key, &[("name", "value")])` substitutes `{name}` without reinterpreting inserted values. `set_locale` / `set_fallback` affect only that instance. Lookup tries the current language and its parents, the fallback and its parents, then English; for each language, application entries take precedence over built-in entries. Missing entries return the key. Refresh labels after changing language. Plural rules and regional formatting are not included.
@@ -271,7 +277,7 @@ ImageBackend::upload_image(
 
 `ImageOptions` controls scaling, alignment, sampling, and opacity (`0..=255`, default `255`). Use `..Default::default()` when setting individual fields. Image widgets require an explicit layout size. An unregistered asset renders as a placeholder.
 
-`nivora-platform` defines an ordered `Frame` of `DrawCommand` values: clipping, fills, strokes, focus rings, shadows, text, and images. A custom backend implements `TextMeasurer` and `RenderBackend<Target>`; image support uses `ImageBackend<Context>`. `TextMeasurer::measure_text(text, style, max_width)` receives a `TextStyle` with the font size, `FontRole`, and alignment. Measurement and drawing must use matching fonts and shaping rules. `nivora-text::TextLayout::buffer` uses the same `TextStyle` for CPU shaping without a wgpu dependency. Both included renderers use this layout and consume the same display list.
+`nivora-platform` defines an ordered `Frame` of `DrawCommand` values: clipping, fills, strokes, focus rings, shadows, text, and images. A custom backend implements `TextMeasurer` and `RenderBackend<Target>`; image support uses `ImageBackend<Context>`. `TextMeasurer::measure_text(text, style, max_width)` receives a `TextStyle` with the font size, `FontRole`, and alignment. Measurement and drawing must use matching fonts and shaping rules. `nivora-text::TextLayout::buffer` uses the same `TextStyle` for CPU shaping without a wgpu dependency. The default renderers use this layout and consume the same display list. The optional ab_glyph backend supplies its own matching measurement and rasterization.
 
 For GLES2, create a `glow::Context` from the host's current context. The host also binds the destination framebuffer and swaps buffers. Create a current-context scope that the renderer borrows:
 
@@ -296,6 +302,25 @@ renderer.render(&frame)?;
 The renderer clears the currently bound framebuffer to black and changes viewport, blend, scissor, texture, buffer, and vertex attribute state without restoring it. Use a framebuffer at least as large as `frame.size`. Image uploads use RGBA8 pixels; glyphs are rasterized into reusable atlas pages. `Gles2Options` can set page size and retained page count for a device's VRAM budget; the defaults are 1024×1024 RGBA8 pages with a four-page cache target. A frame needing more pages may temporarily exceed that target; subsequent frames release surplus pages they no longer use. `glyph_atlas_pages()` reports the current allocation. The GLES2 shaders use GLSL ES 1.00 and do not require ES3 features.
 
 The renderer cannot outlive its borrowed `Gles2Target` or move across threads. Unbind or destroy the host context only after both objects leave scope. When using the generic backend traits, the GLES2 target argument is `()`: `RenderBackend::render(&mut renderer, (), &frame)` and `ImageBackend::upload_image(&mut renderer, (), "cover", image)`.
+
+### Explicit-font ab_glyph backend
+
+For devices without a system font service or mmap, enable the optional backend:
+
+~~~toml
+nivora-render-gles2 = { version = "0.1", default-features = false, features = ["ab-glyph"] }
+~~~
+
+~~~rust,ignore
+let target = unsafe { Gles2Target::new(&gl) };
+let mut renderer = Gles2Renderer::with_ab_glyph_font(&target, font_bytes)?;
+~~~
+
+`with_ab_glyph_font_and_options` additionally accepts `Gles2Options`. Invalid body fonts return `Gles2Error::Font`. The backend uses supplied body-font bytes and bundled controller prompt glyphs; measurement and drawing share kerning, Unicode line breaks, grapheme-safe emergency wrapping, baseline metrics and alignment. It supports left-to-right outline text, including Latin and CJK. Complex-script shaping, bidirectional reordering, color emoji and automatic system-font fallback require the default `cosmic` backend.
+
+The explicit ab_glyph constructor selects that backend even if both features are enabled. With only `ab-glyph`, `with_body_font` also uses ab_glyph and ignores the family argument; `new` and `new_with_options` return a font error because an explicit body font is required. Disable default features throughout the renderer dependency path to avoid bringing in cosmic-text, fontdb and memmap2. `nivora-text` independently exports `AbGlyphText` under its `ab-glyph` feature. Existing wgpu rendering continues to use `TextLayout` and cosmic-text.
+
+Host shortcuts can check `Navigator::is_modal_active()` and `accepts_input()` before dispatching actions outside `handle`. This also prevents virtual-list navigation from bypassing a modal's exit animation.
 
 ## Errors and examples
 
