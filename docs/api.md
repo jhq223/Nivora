@@ -20,6 +20,8 @@ cargo doc --workspace --no-deps
 
 The host owns the window, graphics device, event loop, input devices, and external assets.
 
+Declarative pages are part of the regular Rust API. All optional features (`i18n`, `text-input`, and `ime`) are disabled by default.
+
 ## 1. Build a typed page
 
 `Ui<Action>` stores the widget tree. Define `Action` in the application; input dispatch and `focused_action` require `Clone`, while building pages, laying them out, and accessing widget state do not. `WidgetSpec` sets layout and appearance before insertion.
@@ -63,7 +65,8 @@ fn settings_page(theme: Theme) -> Result<(Ui<Action>, WidgetId, WidgetId), UiErr
 
 | Widget | Constructor | Typical theme helper |
 | --- | --- | --- |
-| Layout | `row`, `column`, `scroll` | `panel` |
+| Layout | `row`, `column`, `grid`, `grid_auto`, `scroll`, `horizontal_scroll` | `panel` |
+| Text input (optional) | `text_input` | `text_input` |
 | Text and actions | `label`, `button`, `prompt_hint` | `label`, `styled_button`, `controller_hint` |
 | Selection | `choice`, `selector_cell` | `choice`, `selector_cell` |
 | Values | `toggle`, `checkbox`, `slider` | Same names on `Theme` |
@@ -73,6 +76,32 @@ fn settings_page(theme: Theme) -> Result<(Ui<Action>, WidgetId, WidgetId), UiErr
 Buttons have `Primary`, `Secondary`, and `Text` roles through `ButtonStyle`. `Theme::button` uses the secondary role. `Theme::choice` represents a circular, single-selection option; `Dropdown` assembles such options into a menu.
 
 Buttons can contain layout containers, images, and labels to form a clickable card. Insert these passive children under the button's ID; clicks on their content activate the enclosing button.
+
+### Declarative pages
+
+`declarative::Node` composes existing `WidgetSpec<Action>` values, sharing their layout, appearance, and action types. `Page::build` consumes the declaration and returns a `Ui` and a name-to-`WidgetId` map. Construction does not require `Action: Clone`.
+
+~~~rust
+use nivora_ui::declarative::{Node, Page};
+
+let theme = Theme::light();
+let built = Page::new(
+    theme,
+    Node::new("content", WidgetSpec::column()).children([
+        Node::new("title", theme.label("Settings", 28.0)),
+        Node::new("save", theme.primary_button("Save", Action::Save)),
+    ]),
+).build()?;
+let save = built.widgets["save"];
+~~~
+
+Names must be nonempty and unique within a page. `validate` checks names and child relationships; building uses `Ui::insert` validation. Lay out `built.ui` using the current viewport. Rebuilding creates new widget IDs; the application restores focus, input values, and scroll position. Translate labels with `localizer.text` or `format` when constructing widgets.
+
+### Grids and horizontal scrolling
+
+`WidgetSpec::grid(columns)` uses a fixed column count; `grid_auto(min_cell_width)` fits columns to the available width. Use `grid_span(columns, rows)` on children, and the exported Taffy layout types for spacing, tracks, and alignment. Give the grid a definite available width. Ordinary grids do not virtualize items.
+
+`horizontal_scroll()` accepts one content child, typically a row that does not shrink. `scroll_by`, `scroll_offset`, and `set_scroll_offset` operate on the container's own axis. Send `InputEvent::Scroll2D { position, delta_x, delta_y }` for two-axis input; the single-axis `Scroll` event operates along the hit container's axis. Dragging, scrollbars, clipping, and focus reveal are supported; boundary propagation between nested scrollers is not.
 
 ## 2. Read and update state
 
@@ -102,7 +131,7 @@ Visible scrollbars support thumb dragging and track clicks. `scroll_offset` read
 
 ### Large lists
 
-`VirtualList` mounts only the rows near a scroll viewport. It accepts ordinary leaf `WidgetSpec` values, so each row can use a theme helper and a typed action. All rows must have the same logical height:
+`VirtualList` mounts only the rows near a scroll viewport. It accepts ordinary leaf `WidgetSpec` values, so each row can use a theme helper and a typed action. The constructor below uses one logical height for all rows; use `new_variable` or `new_grouped` for application-supplied per-row heights:
 
 ~~~rust,ignore
 let mut list = VirtualList::new(&mut ui, column, 50_000, 72.0)?;
@@ -118,6 +147,20 @@ list.update(&mut ui, viewport, &renderer, |index| {
 Call `update` after scrolling or resizing; it skips item construction while the mounted window is unchanged. `scroll_to_index` reveals an item programmatically. Route Up/Down through `move_focus` before the page's normal `Ui::handle` call so controller focus can cross a window boundary. Call `invalidate` after changing item data, or `set_item_count` when its length changes, then call `update`. `mounted_range` and `widget_for` expose the current item-to-widget mapping. Keep application state keyed by item index or a stable data ID, since a slot's `WidgetId` is reused for different items.
 
 `VirtualList` rebinds only entering rows and reserves a scrollbar gutter. Rows must be leaf widgets; use ordinary layouts for composite button cards. New row descriptions are validated before changing the mounted mapping. If a description is rejected, the existing item-to-widget mapping and actions remain intact, so it is safe to correct the description and retry.
+
+`new_variable` accepts `Vec<f32>` row heights; `new_grouped` accepts `ListSection { header_height, row_heights }`. Update callbacks receive flattened indices; `index_path` maps them to `ListIndex::Header` or `Item`, allowing applications to prepare a mapping before updating. After width, font, or content changes, submit new heights with `set_row_heights` or `set_sections`, then call `update`. Headers recycle normally and are not sticky; `move_focus` skips noninteractive headers. Automatic row measurement and subtree recycling are not supported.
+
+### Text input and IME
+
+Enable `text-input` for `Theme::text_input(value, action)`. Send `TextInputEvent` to `Ui::handle_text`; value changes or submission return the action. Read or set values with `text_input_value` / `set_text_input_value`. Editing supports grapheme boundaries, cursor movement, keyboard selection, and deletion.
+
+The `ime` feature includes `text-input` and adds `Preedit`, `Commit`, and candidate-window requests. Preedit does not modify the committed value. `Ui::ime_request` supplies a target identity and logical cursor area. The host owns the native input method. The optional `nivora-platform/winit-ime` feature supplies `WinitIme`: call `sync` after layout/focus changes with the scale to physical window pixels; dispatch text returned by `event` to the UI. If `consumed` is true, do not also send navigation. Do not duplicate keyboard text and IME commits.
+
+~~~sh
+cargo run -p nivora-render-wgpu --features ime-example --example text_input
+~~~
+
+Editing currently supports one line of left-to-right text. Multiline editing, password masking, complete bidirectional cursor behavior, clipboard shortcuts, and drag selection are not implemented. Protocol tests and adapter compilation do not establish compatibility with every native IME or Vita; device integration needs its own validation.
 
 ## 3. Navigate and show overlays
 
@@ -204,7 +247,9 @@ Both themes enable the animated gradient focus ring by default. `with_animated_f
 
 `ControllerLayout` supports `Switch`, `Xbox`, and `PlayStation`. Its `navigation_key` maps physical face buttons to logical `Key::Accept` / `Key::Back`. `Hint::controller` and `Hint::localized` create footer prompts. `HintSide` controls left/right placement; `on_activate` makes a hint touchable.
 
-`Localizer::new(locale)` reads compiled locale tables with an English fallback. The desktop example uses `rust-i18n` and reads `NIVORA_LANG` at startup.
+Enable `i18n` to use `Localizer` and `Hint::localized`. `Localizer::new(locale)` reads compiled locale tables, supports application entries, per-instance language and fallback settings, and named parameters without changing the global locale. The desktop example explicitly enables this feature, uses `rust-i18n` for its own catalogs, and reads `NIVORA_LANG` at startup.
+
+`insert(locale, key, value)` adds application entries; `format(key, &[("name", "value")])` substitutes `{name}` without reinterpreting inserted values. `set_locale` / `set_fallback` affect only that instance. Lookup tries the current language and its parents, the fallback and its parents, then English; for each language, application entries take precedence over built-in entries. Missing entries return the key. Refresh labels after changing language. Plural rules and regional formatting are not included.
 
 ## 6. Images, text, and renderer contracts
 

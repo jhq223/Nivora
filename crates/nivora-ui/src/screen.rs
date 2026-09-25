@@ -3,7 +3,9 @@ use taffy::geometry::{Rect, Size};
 use taffy::prelude::{AlignItems, Dimension, FlexDirection, JustifyContent, Style};
 use taffy::style::{LengthPercentage, LengthPercentageAuto};
 
-use crate::{Appearance, Localizer, Theme, Ui, UiError, WidgetId, WidgetSpec};
+#[cfg(feature = "i18n")]
+use crate::Localizer;
+use crate::{Appearance, Theme, Ui, UiError, WidgetId, WidgetSpec};
 
 /// A controller hint shown in a screen footer. An action makes it touchable.
 pub struct Hint<Action> {
@@ -164,6 +166,7 @@ impl<Action> Hint<Action> {
         }
     }
 
+    #[cfg(feature = "i18n")]
     pub fn localized(
         layout: ControllerLayout,
         button: ControllerButton,

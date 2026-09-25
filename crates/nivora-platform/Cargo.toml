@@ -5,4 +5,11 @@ edition.workspace = true
 license.workspace = true
 description = "Portable display and input contracts for Nivora UI"
 
+[features]
+default = []
+text-input = []
+ime = ["text-input"]
+winit-ime = ["ime", "dep:winit"]
+
 [dependencies]
+winit = { workspace = true, optional = true }

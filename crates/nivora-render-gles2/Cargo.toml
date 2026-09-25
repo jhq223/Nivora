@@ -14,4 +14,4 @@ bytemuck.workspace = true
 
 [dev-dependencies]
 khronos-egl.workspace = true
-nivora-ui = { path = "../nivora-ui" }
+nivora-ui = { path = "../nivora-ui", features = ["i18n"] }

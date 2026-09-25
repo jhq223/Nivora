@@ -58,9 +58,17 @@ impl SpinnerSize {
 
 #[derive(Clone, Debug)]
 pub enum WidgetKind<Action> {
+    #[cfg(feature = "text-input")]
+    TextInput {
+        state: crate::TextInputState,
+        action: Action,
+    },
     Container,
     Scroll {
         offset_y: f32,
+    },
+    HorizontalScroll {
+        offset_x: f32,
     },
     Label(String),
     PromptHint {
@@ -111,11 +119,24 @@ pub enum WidgetKind<Action> {
 }
 
 impl<Action> WidgetKind<Action> {
+    pub(crate) fn is_text_input(&self) -> bool {
+        #[cfg(feature = "text-input")]
+        {
+            matches!(self, Self::TextInput { .. })
+        }
+        #[cfg(not(feature = "text-input"))]
+        {
+            false
+        }
+    }
     pub(crate) fn validate(&self) -> Result<(), UiError> {
         let invalid = |property| Err(UiError::InvalidWidgetValue { property });
         match self {
             Self::Scroll { offset_y } if !offset_y.is_finite() || *offset_y < 0.0 => {
                 invalid("offset_y")
+            }
+            Self::HorizontalScroll { offset_x } if !offset_x.is_finite() || *offset_x < 0.0 => {
+                invalid("offset_x")
             }
             Self::Slider { value, .. } | Self::Progress { value }
                 if !value.is_finite() || !(0.0..=1.0).contains(value) =>
@@ -129,6 +150,8 @@ impl<Action> WidgetKind<Action> {
 
     pub(crate) fn text(&self) -> Option<&str> {
         match self {
+            #[cfg(feature = "text-input")]
+            Self::TextInput { state, .. } => Some(state.display()),
             Self::Label(text) => Some(text),
             Self::PromptHint { label, .. } => Some(label),
             Self::Button { label, .. } | Self::Choice { label, .. } => Some(label),
@@ -142,6 +165,8 @@ impl<Action> WidgetKind<Action> {
 
     pub(crate) fn action(&self) -> Option<&Action> {
         match self {
+            #[cfg(feature = "text-input")]
+            Self::TextInput { action, .. } => Some(action),
             Self::Button { action, .. } | Self::Choice { action, .. } => Some(action),
             Self::Toggle { action, .. }
             | Self::Checkbox { action, .. }
@@ -161,6 +186,69 @@ pub struct WidgetSpec<Action> {
 }
 
 impl<Action> WidgetSpec<Action> {
+    #[cfg(feature = "text-input")]
+    pub fn text_input(value: impl Into<String>, action: Action) -> Self {
+        Self {
+            kind: WidgetKind::TextInput {
+                state: crate::TextInputState::new(value),
+                action,
+            },
+            layout: Style::default(),
+            appearance: Appearance {
+                text_flow: TextFlow::SingleLine,
+                ..Appearance::default()
+            },
+        }
+    }
+    /// A grid with equally sized columns and automatic row placement.
+    /// A zero column count is treated as one. Configure spacing with `layout.gap`.
+    pub fn grid(columns: u16) -> Self {
+        use taffy::prelude::{Display, fr, length, minmax, repeat};
+        Self::column().update_layout(|style| {
+            style.display = Display::Grid;
+            style.align_content = Some(taffy::prelude::AlignContent::START);
+            style.grid_template_columns =
+                vec![repeat(columns.max(1), vec![minmax(length(0.0), fr(1.0))])];
+        })
+    }
+
+    /// Fit as many columns as the available width allows, sharing remaining space.
+    /// Non-finite or non-positive minimum widths are treated as one logical unit.
+    /// Give the grid a definite width (for example 100% of its parent).
+    pub fn grid_auto(min_cell_width: f32) -> Self {
+        use taffy::prelude::{Display, RepetitionCount, fr, length, minmax, repeat};
+        let width = if min_cell_width.is_finite() {
+            min_cell_width.max(1.0)
+        } else {
+            1.0
+        };
+        Self::column().update_layout(|style| {
+            style.display = Display::Grid;
+            style.align_content = Some(taffy::prelude::AlignContent::START);
+            style.grid_template_columns = vec![repeat(
+                RepetitionCount::AutoFit,
+                vec![minmax(length(width), fr(1.0))],
+            )];
+        })
+    }
+
+    /// Span grid tracks while retaining automatic placement. Zero spans become one.
+    pub fn grid_span(mut self, columns: u16, rows: u16) -> Self {
+        use taffy::{
+            geometry::Line,
+            prelude::{auto, span},
+        };
+        self.layout.grid_column = Line {
+            start: auto(),
+            end: span(columns.max(1)),
+        };
+        self.layout.grid_row = Line {
+            start: auto(),
+            end: span(rows.max(1)),
+        };
+        self
+    }
+
     pub fn prompt_hint(icon: char, label: impl Into<String>, action: Option<Action>) -> Self {
         Self {
             kind: WidgetKind::PromptHint {
@@ -199,6 +287,21 @@ impl<Action> WidgetSpec<Action> {
                 overflow: LayoutPoint {
                     x: Overflow::Hidden,
                     y: Overflow::Scroll,
+                },
+                ..Style::default()
+            },
+            appearance: Appearance::default(),
+        }
+    }
+
+    /// A single-child horizontal scroll container. Use a non-shrinking row for content.
+    pub fn horizontal_scroll() -> Self {
+        Self {
+            kind: WidgetKind::HorizontalScroll { offset_x: 0.0 },
+            layout: Style {
+                overflow: LayoutPoint {
+                    x: Overflow::Scroll,
+                    y: Overflow::Hidden,
                 },
                 ..Style::default()
             },

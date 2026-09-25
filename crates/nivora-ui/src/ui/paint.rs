@@ -162,7 +162,10 @@ impl<Action> Ui<Action> {
             .kind
             .text()
             .filter(|text| !text.is_empty())
-            .filter(|_| !matches!(widget.kind, WidgetKind::PromptHint { .. }))
+            .filter(|_| {
+                !matches!(widget.kind, WidgetKind::PromptHint { .. })
+                    && !widget.kind.is_text_input()
+            })
         {
             let bounds = self.text_bounds(id);
             let color = if enabled {
@@ -221,6 +224,8 @@ impl<Action> Ui<Action> {
             }
         }
         match &widget.kind {
+            #[cfg(feature = "text-input")]
+            WidgetKind::TextInput { .. } => self.paint_text_input(id, commands),
             WidgetKind::Spinner { size } => {
                 let height = rect.width.min(rect.height);
                 let count = size.bar_count();
@@ -633,7 +638,10 @@ impl<Action> Ui<Action> {
                 });
             }
         }
-        let clipped = matches!(widget.kind, WidgetKind::Scroll { .. });
+        let clipped = matches!(
+            widget.kind,
+            WidgetKind::Scroll { .. } | WidgetKind::HorizontalScroll { .. }
+        );
         let child_clip = if clipped {
             Some(clip.map_or(rect, |parent| intersect(parent, rect)))
         } else {
@@ -666,7 +674,11 @@ impl<Action> Ui<Action> {
         if !widget.visible {
             return None;
         }
-        if matches!(widget.kind, WidgetKind::Scroll { .. }) && !widget.rect.contains(point) {
+        if matches!(
+            widget.kind,
+            WidgetKind::Scroll { .. } | WidgetKind::HorizontalScroll { .. }
+        ) && !widget.rect.contains(point)
+        {
             return None;
         }
         for child in widget.children.iter().rev() {
@@ -686,7 +698,10 @@ impl<Action> Ui<Action> {
         if !widget.visible || !widget.enabled {
             return None;
         }
-        let scroll = matches!(widget.kind, WidgetKind::Scroll { .. });
+        let scroll = matches!(
+            widget.kind,
+            WidgetKind::Scroll { .. } | WidgetKind::HorizontalScroll { .. }
+        );
         if scroll && !widget.rect.contains(point) {
             return None;
         }

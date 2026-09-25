@@ -14,12 +14,13 @@ Nivora is a Rust UI library for gamepad, touch, and mouse input. It builds a wid
 ## What is included
 
 - Typed actions with `Ui<Action>` and stable `WidgetId` values for updating controls.
-- Fixed-height virtual lists that recycle ordinary item widgets as they scroll.
-- Rows, columns, scroll containers, labels, buttons, choices, switches, checkboxes, sliders, progress bars, spinners, and images.
+- Fixed-height, variable-height, and sectioned virtual lists that recycle ordinary item widgets as they scroll.
+- Rows, columns, grids, horizontal and vertical scroll containers, labels, buttons, choices, switches, checkboxes, sliders, progress bars, spinners, and images.
+- Rust page declarations using `WidgetSpec<Action>`; optional single-line text editing and an IME protocol.
 - Controller focus, keyboard navigation, pointer activation, touch scrolling, and visible focus feedback.
 - A page stack with transitions, anchored dropdowns, dialogs with up to three actions, and notifications on either side.
 - Light and dark palettes that applications can customize; controller prompts for Switch, Xbox, and PlayStation layouts.
-- Compiled localization resources and CPU text layout shared across graphics backends.
+- Optional built-in and application localization catalogs, and CPU text layout shared across graphics backends.
 - wgpu and OpenGL ES 2 renderers for shapes, text, clipping, and uploaded RGBA images.
 
 The GLES2 renderer uses the host's current GL context and bound framebuffer.
@@ -92,6 +93,10 @@ fn build_page() -> Result<(Ui<Action>, WidgetId), UiError> {
 
 The returned `WidgetId` identifies the switch for `Ui::checked` and `Ui::set_checked`. See the [API guide](docs/api.md) for navigation, rendering, and backend setup.
 
+## Optional capabilities
+
+Declarative pages are part of the regular Rust API. The `i18n`, `text-input`, and `ime` features are disabled by default. The desktop IME adapter has a separate `nivora-platform/winit-ime` feature. See the [API guide](docs/api.md) for usage.
+
 ## Workspace
 
 | Package | Responsibility |
@@ -104,7 +109,7 @@ The returned `WidgetId` identifies the switch for `Ui::checked` and `Ui::set_che
 
 ## Limits
 
-The host supplies the window, device input, image decoding, and body font. Images require an explicit layout size; virtual lists require equal-height leaf rows. Text editing with IME, variable-height lists, tables, trees, and a platform accessibility bridge are not implemented.
+The host supplies the window, device input, image decoding, and body font. Images require an explicit layout size; virtual lists use application-supplied heights and leaf rows. Automatic row measurement, subtree recycling, virtual grids, multiline editing, tables, trees, and a platform accessibility bridge are not implemented. IME includes a portable protocol and optional winit adapter; Vita input methods still require platform integration and hardware validation.
 
 GLES2 readback tests pass in a strict OpenGL ES 2.0 context with Android SDK ANGLE. `NIVORA_REQUIRE_ES2=1` rejects newer contexts. Vita hardware has not been tested.
 

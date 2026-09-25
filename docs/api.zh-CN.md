@@ -20,6 +20,8 @@ cargo doc --workspace --no-deps
 
 窗口、GPU 设备、事件循环、实体手柄和外部资源由宿主应用管理。
 
+`nivora-ui` 默认不启用可选功能；`i18n`、`text-input`、`ime` 由应用按需开启。声明式页面属于常规 Rust API，不需要 feature。
+
 ## 1. 构建页面
 
 `Ui<Action>` 保存控件树。应用定义 `Action`；输入分发和 `focused_action` 需要 `Clone`，构建页面、布局和读写控件状态不需要。`WidgetSpec` 在插入前设置布局与外观。
@@ -61,7 +63,8 @@ fn settings_page(theme: Theme) -> Result<(Ui<Action>, WidgetId, WidgetId), UiErr
 
 | 类型 | `WidgetSpec` 构造器 | 常用主题接口 |
 | --- | --- | --- |
-| 容器 | `row`、`column`、`scroll` | `panel` |
+| 容器 | `row`、`column`、`grid`、`grid_auto`、`scroll`、`horizontal_scroll` | `panel` |
+| 文本输入（可选） | `text_input` | `text_input` |
 | 文本与操作 | `label`、`button`、`prompt_hint` | `label`、`styled_button`、`controller_hint` |
 | 选择 | `choice`、`selector_cell` | `choice`、`selector_cell` |
 | 数值 | `toggle`、`checkbox`、`slider` | 同名接口 |
@@ -71,6 +74,32 @@ fn settings_page(theme: Theme) -> Result<(Ui<Action>, WidgetId, WidgetId), UiErr
 `ButtonStyle` 提供 `Primary`、`Secondary`、`Text` 三种按钮角色；`Theme::button` 默认使用次要按钮样式。`Theme::choice` 是圆形单选项；`Dropdown` 将选项组合成菜单。
 
 按钮可以包含布局容器、图片和标签，组合成可点击卡片。将这些非交互子控件插入按钮 ID 下，点击子内容会激活外层按钮。
+
+### 声明式页面
+
+`declarative::Node` 直接组合已有 `WidgetSpec<Action>`，不引入另一套布局、样式或动作类型。`Page::build` 消费声明并返回 `Ui` 和节点名称到 `WidgetId` 的映射，构建不要求动作实现 `Clone`。
+
+~~~rust
+use nivora_ui::declarative::{Node, Page};
+
+let theme = Theme::light();
+let built = Page::new(
+    theme,
+    Node::new("content", WidgetSpec::column()).children([
+        Node::new("title", theme.label("设置", 28.0)),
+        Node::new("save", theme.primary_button("保存", Action::Save)),
+    ]),
+).build()?;
+let save = built.widgets["save"];
+~~~
+
+名称在页内必须非空且唯一；`validate` 检查名称及父子关系，构建使用 `Ui::insert` 的控件校验。按实际视口调用 `built.ui.layout`。重新构建会产生新的控件 ID，焦点、输入值和滚动位置由应用恢复。本地化文字在创建控件时通过 `localizer.text` / `format` 传入。
+
+### 网格与横向滚动
+
+`WidgetSpec::grid(columns)` 创建固定列数网格，`grid_auto(min_cell_width)` 根据可用宽度排列列数。用 `grid_span(columns, rows)` 设置子项跨度；间距、轨道及对齐可通过导出的 Taffy 布局类型设置。给网格确定可用宽度，普通网格不会自动虚拟化条目。
+
+`horizontal_scroll()` 与 `scroll()` 一样只接受一个内容子项，通常放一个不收缩的内容行。`scroll_by`、`scroll_offset` 和 `set_scroll_offset` 操作容器自身的轴。宿主用 `InputEvent::Scroll2D { position, delta_x, delta_y }` 发送二维滚动；单轴 `Scroll` 沿命中容器的轴滚动。支持拖动、滚动条、裁剪和焦点显现，尚无嵌套容器到边缘后的滚动传递。
 
 ## 2. 更新状态
 
@@ -102,7 +131,7 @@ ui.set_slider_value(volume, 0.75)?;
 
 ### 大型列表
 
-`VirtualList` 只挂载滚动视口附近的条目。条目由普通的叶子 `WidgetSpec` 构成，可以使用主题方法和类型化动作。当前要求所有行的逻辑高度相同：
+`VirtualList` 只挂载滚动视口附近的条目。条目由普通的叶子 `WidgetSpec` 构成，可以使用主题方法和类型化动作。下面的等高构造器为所有行指定同一逻辑高度；变高与分组列表使用 `new_variable` / `new_grouped`，由应用提供每行高度：
 
 ~~~rust,ignore
 let mut list = VirtualList::new(&mut ui, column, 50_000, 72.0)?;
@@ -118,6 +147,20 @@ list.update(&mut ui, viewport, &renderer, |index| {
 滚动或缩放后调用 `update`；可见窗口没有变化时，它不会重新构建条目。`scroll_to_index` 可在代码中滚动到指定条目。把 Up/Down 先交给 `move_focus`，再按需交给普通的 `Ui::handle`，以便手柄焦点跨过当前挂载窗口。条目数据改变后调用 `invalidate`；条目数量改变时调用 `set_item_count`，随后再调用 `update`。`mounted_range` 和 `widget_for` 可查询当前索引与控件的对应关系。应用状态应使用条目索引或稳定数据 ID，因为槽位的 `WidgetId` 会被复用。
 
 `VirtualList` 只重新绑定新进入视口的条目，并为滚动条预留空间。条目必须是叶子控件；组合按钮卡片使用普通布局。条目校验失败时保留原有槽位与动作映射，修正数据后可再次调用 `update`。
+
+`new_variable` 接收 `Vec<f32>` 行高；`new_grouped` 接收 `ListSection { header_height, row_heights }`。更新回调接收展平索引，`index_path` 将它映射成 `ListIndex::Header` 或 `Item`；应用可在更新前建立索引映射。宽度、字体或内容改变后，用 `set_row_heights` / `set_sections` 提交新高度并调用 `update`。分组标题参与回收，不固定在顶部；非交互标题会在 `move_focus` 中跳过。目前不支持自动测量行高或复合子树回收。
+
+### 文本输入与 IME
+
+启用 `text-input` 后用 `Theme::text_input(value, action)` 创建单行输入框，向 `Ui::handle_text` 传入 `TextInputEvent`。值变化或提交时返回动作；用 `text_input_value` / `set_text_input_value` 读写值。编辑按 UTF-8 字素边界进行，支持光标、键盘选择和删除。
+
+`ime` 依赖 `text-input`，增加 `Preedit` / `Commit` 及候选窗口定位；预编辑不修改已提交值。`Ui::ime_request` 返回输入目标和逻辑光标区域，宿主负责系统输入法。可选的 `nivora-platform/winit-ime` 提供 `WinitIme`：布局或焦点变化后调用 `sync`，将光标区域缩放到窗口物理像素；把 `event` 返回的文本交给 UI，`consumed` 为真时不再作为导航分发。不要重复发送键盘文本与同一段 IME 提交。
+
+~~~sh
+cargo run -p nivora-render-wgpu --features ime-example --example text_input
+~~~
+
+当前支持单行从左到右文本；多行、密码遮罩、完整双向文字光标、剪贴板快捷键和拖动选择尚未实现。桌面适配与协议测试不代表所有系统输入法或 Vita 已验证，设备输入法需要对应平台接入。
 
 ## 3. 导航、弹窗和通知
 
@@ -204,7 +247,9 @@ let theme = base.with_palette(colors);
 
 `ControllerLayout` 支持 `Switch`、`Xbox`、`PlayStation`；`navigation_key` 将实体面键转换为逻辑 `Key::Accept` / `Key::Back`。`Hint::controller`、`Hint::localized` 生成底部提示，`HintSide` 控制左右位置，`on_activate` 使提示可通过触摸激活。
 
-`Localizer::new(locale)` 读取编译期打包的语言资源，并回退到英文。桌面示例使用 `rust-i18n`，启动时读取 `NIVORA_LANG`。
+启用 `i18n` 后可使用 `Localizer` 和 `Hint::localized`。`Localizer::new(locale)` 读取编译期打包的语言资源，支持应用词条、实例语言、回退语言和参数替换，不修改全局语言。桌面示例显式开启该功能，使用 `rust-i18n` 保存示例词条，启动时读取 `NIVORA_LANG`。
+
+`insert(locale, key, value)` 添加应用词条；`format(key, &[("name", "值")])` 替换 `{name}`，不会重新解释参数内容。`set_locale` / `set_fallback` 修改当前实例；查找顺序为当前语言及父语言、回退语言及父语言、英文，每种语言先查应用词条再查内置词条，缺失时返回键名。切换语言后由应用更新标签。目前不包含复数和地区格式化规则。
 
 ## 6. 图片、文字与自定义后端
 

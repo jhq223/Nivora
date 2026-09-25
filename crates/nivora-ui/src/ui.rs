@@ -1,6 +1,8 @@
 mod input;
 mod layout;
 mod paint;
+#[cfg(feature = "text-input")]
+mod text;
 
 use std::time::Duration;
 
@@ -140,6 +142,7 @@ struct ScrollbarDrag {
 }
 
 struct Scrollbar {
+    horizontal: bool,
     track: Rect,
     thumb: Rect,
     max_offset: f32,
@@ -173,7 +176,9 @@ impl<Action> Ui<Action> {
         if !widget.children.is_empty()
             || matches!(
                 widget.kind,
-                WidgetKind::Container | WidgetKind::Scroll { .. }
+                WidgetKind::Container
+                    | WidgetKind::Scroll { .. }
+                    | WidgetKind::HorizontalScroll { .. }
             )
         {
             return Err(UiError::NotLeaf(id));
@@ -281,6 +286,8 @@ impl<Action> Ui<Action> {
 
     /// Clears focus after a pointer tap on empty space.
     pub fn clear_focus(&mut self) {
+        #[cfg(feature = "text-input")]
+        self.cancel_text_composition();
         self.focused = None;
         self.focus_visible = false;
         self.focus_shake = None;
@@ -314,6 +321,8 @@ impl<Action> Ui<Action> {
             return Err(UiError::NotFocusable(id));
         }
         if self.focused != Some(id) {
+            #[cfg(feature = "text-input")]
+            self.cancel_text_composition();
             self.focus_shake = None;
             self.marquee_checked = None;
             self.marquee = None;
@@ -433,6 +442,7 @@ impl<Action> Ui<Action> {
             let text = widget.kind.text()?;
             if widget.appearance.text_align != TextAlign::Start
                 || matches!(widget.kind, WidgetKind::PromptHint { .. })
+                || widget.kind.is_text_input()
                 || widget.text_wraps
                 || text.contains('\n')
             {
@@ -621,7 +631,10 @@ impl<Action> Ui<Action> {
         self.validate_leaf(id)?;
         spec.kind.validate()?;
         let widget = &self.widgets[id.0];
-        if matches!(spec.kind, WidgetKind::Container | WidgetKind::Scroll { .. }) {
+        if matches!(
+            spec.kind,
+            WidgetKind::Container | WidgetKind::Scroll { .. } | WidgetKind::HorizontalScroll { .. }
+        ) {
             return Err(UiError::NotLeaf(id));
         }
         let node = widget.layout_node;
@@ -677,16 +690,24 @@ impl<Action> Ui<Action> {
         let parent_widget = &self.widgets[parent.0];
         if !matches!(
             parent_widget.kind,
-            WidgetKind::Container | WidgetKind::Scroll { .. } | WidgetKind::Button { .. }
+            WidgetKind::Container
+                | WidgetKind::Scroll { .. }
+                | WidgetKind::HorizontalScroll { .. }
+                | WidgetKind::Button { .. }
         ) {
             return Err(UiError::NotContainer(parent));
         }
-        if matches!(parent_widget.kind, WidgetKind::Scroll { .. })
-            && !parent_widget.children.is_empty()
+        if matches!(
+            parent_widget.kind,
+            WidgetKind::Scroll { .. } | WidgetKind::HorizontalScroll { .. }
+        ) && !parent_widget.children.is_empty()
         {
             return Err(UiError::ScrollAlreadyHasContent(parent));
         }
-        if matches!(parent_widget.kind, WidgetKind::Scroll { .. }) {
+        if matches!(
+            parent_widget.kind,
+            WidgetKind::Scroll { .. } | WidgetKind::HorizontalScroll { .. }
+        ) {
             style.flex_shrink = 0.0;
         }
         let spinner = matches!(&kind, WidgetKind::Spinner { .. });
@@ -923,7 +944,10 @@ impl<Action> Ui<Action> {
         let mut parent = self.widgets[id.0].parent;
         while let Some(id) = parent {
             let widget = &self.widgets[id.0];
-            if matches!(widget.kind, WidgetKind::Scroll { .. }) {
+            if matches!(
+                widget.kind,
+                WidgetKind::Scroll { .. } | WidgetKind::HorizontalScroll { .. }
+            ) {
                 left = left.max(widget.rect.x);
                 top = top.max(widget.rect.y);
                 right = right.min(widget.rect.x + widget.rect.width);
@@ -946,7 +970,7 @@ impl<Action> Ui<Action> {
         true
     }
 
-    fn is_focus_candidate(&self, id: WidgetId) -> bool {
+    pub(crate) fn is_focus_candidate(&self, id: WidgetId) -> bool {
         self.widgets[id.0].focusable && self.is_visible_in_tree(id) && self.is_enabled_in_tree(id)
     }
 
@@ -958,6 +982,8 @@ impl<Action> Ui<Action> {
 
     fn repair_focus(&mut self) {
         if self.focused.is_some_and(|id| !self.is_focus_candidate(id)) {
+            #[cfg(feature = "text-input")]
+            self.cancel_text_composition();
             self.focused = self.first_focusable();
             self.focus_visible = true;
             self.focus_fade = 1.0;

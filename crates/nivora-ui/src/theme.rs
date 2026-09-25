@@ -262,6 +262,25 @@ impl Theme {
             .appearance(appearance)
     }
 
+    #[cfg(feature = "text-input")]
+    pub fn text_input<Action>(
+        &self,
+        value: impl Into<String>,
+        action: Action,
+    ) -> WidgetSpec<Action> {
+        WidgetSpec::text_input(value, action)
+            .layout(Self::control_layout(52.0))
+            .appearance(Appearance {
+                background: Some(self.colors.background),
+                border_color: Some(self.colors.muted_text),
+                border_width: 1.0,
+                text_flow: crate::TextFlow::SingleLine,
+                text_align: TextAlign::Start,
+                text_inset: nivora_platform::Point { x: 12.0, y: 4.0 },
+                ..self.control_appearance()
+            })
+    }
+
     /// A sidebar row. Selection and keyboard focus are separate.
     pub fn sidebar_item<Action>(
         &self,

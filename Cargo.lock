@@ -1162,6 +1162,9 @@ dependencies = [
 [[package]]
 name = "nivora-platform"
 version = "0.1.0"
+dependencies = [
+ "winit",
+]
 
 [[package]]
 name = "nivora-render-gles2"

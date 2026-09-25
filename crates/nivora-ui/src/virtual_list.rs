@@ -6,7 +6,20 @@ use taffy::style::LengthPercentageAuto;
 
 use crate::{Appearance, Ui, UiError, WidgetId, WidgetKind, WidgetSpec};
 
-/// A fixed-height list that keeps only viewport rows and a small overscan pool
+/// A group header followed by rows with application-supplied measured heights.
+#[derive(Clone, Debug)]
+pub struct ListSection {
+    pub header_height: f32,
+    pub row_heights: Vec<f32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ListIndex {
+    Header { section: usize },
+    Item { section: usize, row: usize },
+}
+
+/// A list that keeps only viewport rows and a small overscan pool
 /// in the widget tree.
 ///
 /// Create it inside an ordinary page, then call [`update`](Self::update)
@@ -22,11 +35,98 @@ pub struct VirtualList {
     first: usize,
     count: usize,
     row_height: f32,
+    offsets: Option<Vec<f32>>,
+    indices: Option<Vec<ListIndex>>,
     overscan: usize,
     dirty: bool,
 }
 
 impl VirtualList {
+    /// A recycled list with different row heights. Heights include row spacing.
+    /// Supply new measurements with `set_row_heights` when width or content changes.
+    pub fn new_variable<Action>(
+        ui: &mut Ui<Action>,
+        parent: WidgetId,
+        heights: Vec<f32>,
+    ) -> Result<Self, UiError> {
+        let offsets = row_offsets(&heights)?;
+        let mut list = Self::new(ui, parent, heights.len(), 1.0)?;
+        list.offsets = Some(offsets);
+        list.dirty = true;
+        let total = list.top_at(list.count);
+        list.set_spacer_height(ui, list.after, total)?;
+        Ok(list)
+    }
+
+    /// Group headers participate in recycling. They are not sticky.
+    /// The item closure passed to `update` receives a flat index; resolve it with
+    /// `index_path`, or retain the same section data in the application.
+    pub fn new_grouped<Action>(
+        ui: &mut Ui<Action>,
+        parent: WidgetId,
+        sections: &[ListSection],
+    ) -> Result<Self, UiError> {
+        let (heights, indices) = section_rows(sections);
+        let mut list = Self::new_variable(ui, parent, heights)?;
+        list.indices = Some(indices);
+        Ok(list)
+    }
+
+    pub fn index_path(&self, index: usize) -> Option<ListIndex> {
+        if index >= self.count {
+            return None;
+        }
+        Some(self.indices.as_ref().map_or(
+            ListIndex::Item {
+                section: 0,
+                row: index,
+            },
+            |indices| indices[index],
+        ))
+    }
+
+    /// Replace variable-height data. Call `update` before dispatching list input.
+    /// This clears grouping; use `set_sections` to keep section identities.
+    pub fn set_row_heights(&mut self, heights: Vec<f32>) -> Result<(), UiError> {
+        let offsets = row_offsets(&heights)?;
+        self.count = heights.len();
+        self.offsets = Some(offsets);
+        self.indices = None;
+        self.dirty = true;
+        Ok(())
+    }
+
+    pub fn set_sections(&mut self, sections: &[ListSection]) -> Result<(), UiError> {
+        let (heights, indices) = section_rows(sections);
+        self.set_row_heights(heights)?;
+        self.indices = Some(indices);
+        Ok(())
+    }
+
+    fn top_at(&self, index: usize) -> f32 {
+        self.offsets
+            .as_ref()
+            .map_or(index as f32 * self.row_height, |offsets| offsets[index])
+    }
+
+    fn height_at(&self, index: usize) -> f32 {
+        self.top_at(index + 1) - self.top_at(index)
+    }
+
+    fn row_at(&self, offset: f32) -> usize {
+        self.offsets
+            .as_ref()
+            .map_or(
+                (offset / self.row_height).floor().max(0.0) as usize,
+                |offsets| {
+                    offsets
+                        .partition_point(|top| *top <= offset)
+                        .saturating_sub(1)
+                },
+            )
+            .min(self.count.saturating_sub(1))
+    }
+
     /// Adds a list under `parent`. The parent controls its available height.
     pub fn new<Action>(
         ui: &mut Ui<Action>,
@@ -79,6 +179,8 @@ impl VirtualList {
             first: 0,
             count,
             row_height,
+            offsets: None,
+            indices: None,
             overscan: 2,
             dirty: false,
         })
@@ -101,7 +203,7 @@ impl VirtualList {
     /// Changes the data length while retaining already allocated row slots.
     /// Call [`update`](Self::update) before handling another list input event.
     pub fn set_item_count(&mut self, count: usize) -> Result<(), UiError> {
-        if !valid_dimensions(count, self.row_height) {
+        if self.offsets.is_some() || !valid_dimensions(count, self.row_height) {
             return Err(UiError::InvalidVirtualList);
         }
         if self.count != count {
@@ -155,13 +257,19 @@ impl VirtualList {
             .rect(self.scroll)
             .ok_or(UiError::UnknownWidget(self.scroll))?
             .height;
-        let visible = (view_height / self.row_height).ceil().max(0.0) as usize;
+        let offset = ui.scroll_offset(self.scroll).unwrap_or(0.0);
+        let visible_start = self.row_at(offset);
+        let visible_end = (self.row_at(offset + view_height) + 1).min(self.count);
+        let visible = if self.offsets.is_some() {
+            visible_end.saturating_sub(visible_start)
+        } else {
+            (view_height / self.row_height).ceil().max(0.0) as usize
+        };
         let desired = visible
             .saturating_add(self.overscan.saturating_mul(2))
             .saturating_add(1)
             .min(self.count);
-        let offset = ui.scroll_offset(self.scroll).unwrap_or(0.0);
-        let first = ((offset / self.row_height).floor() as usize)
+        let first = visible_start
             .saturating_sub(self.overscan)
             .min(self.count.saturating_sub(desired.max(self.slots.len())));
         if desired <= self.slots.len() && first == self.first && !self.dirty {
@@ -181,7 +289,10 @@ impl VirtualList {
                     || index < old_first
                     || index >= old_first + old_len)
             {
-                pending.push((slot, fixed_row(checked_item(item(index))?, self.row_height)));
+                pending.push((
+                    slot,
+                    fixed_row(checked_item(item(index))?, self.height_at(index)),
+                ));
             }
         }
         let mut pending = pending.into_iter().peekable();
@@ -223,16 +334,20 @@ impl VirtualList {
         }
         self.first = first;
         self.dirty = false;
-        self.set_spacer_height(ui, self.before, first as f32 * self.row_height)?;
-        let after = self.count.saturating_sub(first + self.slots.len()) as f32 * self.row_height;
+        self.set_spacer_height(ui, self.before, self.top_at(first))?;
+        let after =
+            self.top_at(self.count) - self.top_at((first + self.slots.len()).min(self.count));
         self.set_spacer_height(ui, self.after, after)?;
         ui.layout(viewport, measurer)?;
         if let Some(index) = focused_index
             && let Some(id) = self.widget_for(index)
         {
             let offset = ui.scroll_offset(self.scroll).unwrap_or(0.0);
-            let top = index as f32 * self.row_height;
-            if top >= offset && top + self.row_height <= offset + view_height {
+            let top = self.top_at(index);
+            if top >= offset
+                && top + self.height_at(index) <= offset + view_height
+                && ui.is_focus_candidate(id)
+            {
                 ui.focus(id)?;
                 ui.set_focus_visible(focus_was_visible);
             }
@@ -260,8 +375,8 @@ impl VirtualList {
             .rect(self.scroll)
             .ok_or(UiError::UnknownWidget(self.scroll))?
             .height;
-        let item_top = index as f32 * self.row_height;
-        let item_bottom = item_top + self.row_height;
+        let item_top = self.top_at(index);
+        let item_bottom = item_top + self.height_at(index);
         let delta = if item_top < offset {
             item_top - offset
         } else if item_bottom > offset + height {
@@ -296,12 +411,24 @@ impl VirtualList {
         }) else {
             return Ok(false);
         };
-        let next = match direction {
-            Key::Up if current > 0 => current - 1,
-            Key::Down if current + 1 < self.count => current + 1,
-            Key::Up | Key::Down => return Ok(true),
+        let step = match direction {
+            Key::Up => -1,
+            Key::Down => 1,
             _ => return Ok(false),
         };
+        let mut next = current;
+        loop {
+            let Some(candidate) = next.checked_add_signed(step) else {
+                return Ok(true);
+            };
+            if candidate >= self.count {
+                return Ok(true);
+            }
+            next = candidate;
+            if checked_item(item(next))?.kind.action().is_some() {
+                break;
+            }
+        }
         self.scroll_to_index(ui, next, viewport, measurer, &mut item)?;
         if let Some(id) = self.widget_for(next) {
             ui.focus(id)?;
@@ -348,7 +475,10 @@ fn fixed_row<Action>(item: WidgetSpec<Action>, height: f32) -> WidgetSpec<Action
 
 fn checked_item<Action>(item: WidgetSpec<Action>) -> Result<WidgetSpec<Action>, UiError> {
     item.kind.validate()?;
-    if matches!(item.kind, WidgetKind::Container | WidgetKind::Scroll { .. }) {
+    if matches!(
+        item.kind,
+        WidgetKind::Container | WidgetKind::Scroll { .. } | WidgetKind::HorizontalScroll { .. }
+    ) {
         Err(UiError::InvalidVirtualListItem)
     } else {
         Ok(item)
@@ -359,4 +489,38 @@ fn valid_dimensions(count: usize, row_height: f32) -> bool {
     row_height.is_finite()
         && row_height > 0.0
         && (count as f64) * f64::from(row_height) <= f64::from(f32::MAX / 4.0)
+}
+
+fn row_offsets(heights: &[f32]) -> Result<Vec<f32>, UiError> {
+    let mut offsets = Vec::with_capacity(heights.len() + 1);
+    offsets.push(0.0);
+    let mut total = 0.0_f32;
+    for &height in heights {
+        let next = total + height;
+        if !height.is_finite()
+            || height <= 0.0
+            || !next.is_finite()
+            || next <= total
+            || next > f32::MAX / 4.0
+        {
+            return Err(UiError::InvalidVirtualList);
+        }
+        total = next;
+        offsets.push(total);
+    }
+    Ok(offsets)
+}
+
+fn section_rows(sections: &[ListSection]) -> (Vec<f32>, Vec<ListIndex>) {
+    let mut heights = Vec::new();
+    let mut indices = Vec::new();
+    for (section, group) in sections.iter().enumerate() {
+        heights.push(group.header_height);
+        indices.push(ListIndex::Header { section });
+        for (row, &height) in group.row_heights.iter().enumerate() {
+            heights.push(height);
+            indices.push(ListIndex::Item { section, row });
+        }
+    }
+    (heights, indices)
 }

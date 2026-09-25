@@ -5,6 +5,13 @@ edition.workspace = true
 license.workspace = true
 description = "wgpu renderer for Nivora display lists"
 
+[features]
+ime-example = ["nivora-ui/ime", "nivora-platform/winit-ime"]
+
+[[example]]
+name = "text_input"
+required-features = ["ime-example"]
+
 [dependencies]
 nivora-platform = { path = "../nivora-platform" }
 nivora-text = { path = "../nivora-text" }
@@ -14,6 +21,6 @@ bytemuck.workspace = true
 
 [dev-dependencies]
 pollster.workspace = true
-nivora-ui = { path = "../nivora-ui" }
+nivora-ui = { path = "../nivora-ui", features = ["i18n"] }
 rust-i18n.workspace = true
 winit.workspace = true

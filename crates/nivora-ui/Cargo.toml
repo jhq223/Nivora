@@ -5,8 +5,14 @@ edition.workspace = true
 license.workspace = true
 description = "Portable controller and touch UI toolkit"
 
+[features]
+default = []
+i18n = ["dep:rust-i18n"]
+text-input = ["nivora-platform/text-input"]
+ime = ["text-input", "nivora-platform/ime"]
+
 [dependencies]
 nivora-platform = { path = "../nivora-platform" }
 taffy.workspace = true
-rust-i18n.workspace = true
+rust-i18n = { workspace = true, optional = true }
 unicode-segmentation.workspace = true

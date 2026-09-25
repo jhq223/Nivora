@@ -1,6 +1,9 @@
 //! The boundary between Nivora's UI and a window or device backend.
 //! Device management belongs to an application, not this crate.
 
+#[cfg(feature = "winit-ime")]
+pub mod winit_ime;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Size {
     pub width: f32,
@@ -81,6 +84,55 @@ pub enum InputEvent {
         position: Point,
         delta_y: f32,
     },
+    /// Two-axis wheel/touchpad input; each scroll container consumes its own axis.
+    Scroll2D {
+        position: Point,
+        delta_x: f32,
+        delta_y: f32,
+    },
+}
+
+#[cfg(feature = "text-input")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextMotion {
+    Left,
+    Right,
+    Home,
+    End,
+}
+
+/// Text input is separate from navigation; hosts must not send a committed
+/// character both here and through another text event.
+#[cfg(feature = "text-input")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TextInputEvent {
+    Insert(String),
+    Backspace,
+    Delete,
+    SelectAll,
+    Move {
+        motion: TextMotion,
+        select: bool,
+    },
+    Submit,
+    Cancel,
+    #[cfg(feature = "ime")]
+    Preedit {
+        text: String,
+        cursor: Option<(usize, usize)>,
+    },
+    #[cfg(feature = "ime")]
+    Commit(String),
+}
+
+/// Logical candidate-window anchor. The host transforms this to window pixels.
+#[cfg(feature = "ime")]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ImeRequest {
+    /// Opaque (UI context, input field) identity. A changed target ends composition.
+    pub target: (usize, usize),
+    pub cursor: Rect,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -359,6 +411,15 @@ impl DesignViewport {
             InputEvent::PointerMove(position) => InputEvent::PointerMove(point(position)),
             InputEvent::Scroll { position, delta_y } => InputEvent::Scroll {
                 position: point(position),
+                delta_y: delta_y / self.scale,
+            },
+            InputEvent::Scroll2D {
+                position,
+                delta_x,
+                delta_y,
+            } => InputEvent::Scroll2D {
+                position: point(position),
+                delta_x: delta_x / self.scale,
                 delta_y: delta_y / self.scale,
             },
             other => other,

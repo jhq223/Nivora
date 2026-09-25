@@ -26,7 +26,11 @@ impl<Action> Ui<Action> {
             .iter()
             .enumerate()
             .filter_map(|(index, widget)| {
-                if matches!(widget.kind, WidgetKind::Scroll { .. }) && widget.visible {
+                if matches!(
+                    widget.kind,
+                    WidgetKind::Scroll { .. } | WidgetKind::HorizontalScroll { .. }
+                ) && widget.visible
+                {
                     widget
                         .children
                         .first()
@@ -58,23 +62,32 @@ impl<Action> Ui<Action> {
             if !self.widgets[content.0].visible {
                 continue;
             }
-            let width = self
-                .tree
-                .layout(self.widgets[scroll.0].layout_node)?
-                .size
-                .width;
+            let view = self.tree.layout(self.widgets[scroll.0].layout_node)?.size;
+            let horizontal = self.scroll_horizontal(scroll);
             let content_node = self.widgets[content.0].layout_node;
             self.compute_layout_node(
                 content_node,
                 LayoutSize {
-                    width: AvailableSpace::Definite(width),
-                    height: AvailableSpace::MaxContent,
+                    width: if horizontal {
+                        AvailableSpace::MaxContent
+                    } else {
+                        AvailableSpace::Definite(view.width)
+                    },
+                    height: if horizontal {
+                        AvailableSpace::Definite(view.height)
+                    } else {
+                        AvailableSpace::MaxContent
+                    },
                 },
                 measurer,
             )?;
-            let content_height = self.tree.layout(content_node)?.size.height;
+            let content_size = self.tree.layout(content_node)?.size;
             let mut content_style = self.widgets[content.0].style.clone();
-            content_style.min_size.height = LengthPercentageAuto::length(content_height);
+            if horizontal {
+                content_style.min_size.width = LengthPercentageAuto::length(content_size.width);
+            } else {
+                content_style.min_size.height = LengthPercentageAuto::length(content_size.height);
+            }
             if self.tree.style(content_node)? != &content_style {
                 self.tree.set_style(content_node, content_style)?;
             }
@@ -94,6 +107,8 @@ impl<Action> Ui<Action> {
         }
         self.layout_dirty = false;
         self.refresh_text_display(measurer);
+        #[cfg(feature = "text-input")]
+        self.refresh_text_inputs(measurer);
         self.marquee_checked = None;
         self.refresh_marquee();
         Ok(())
@@ -147,20 +162,25 @@ impl<Action> Ui<Action> {
     fn clamp_scroll_offsets(&mut self) -> Result<(), UiError> {
         for index in 0..self.widgets.len() {
             let widget = &self.widgets[index];
-            if !matches!(widget.kind, WidgetKind::Scroll { .. }) {
+            if !matches!(
+                widget.kind,
+                WidgetKind::Scroll { .. } | WidgetKind::HorizontalScroll { .. }
+            ) {
                 continue;
             }
-            let view_height = self.tree.layout(widget.layout_node)?.size.height;
+            let horizontal = self.scroll_horizontal(WidgetId(index, self.root.1));
+            let size = self.tree.layout(widget.layout_node)?.size;
+            let view_height = if horizontal { size.width } else { size.height };
             let content_height = match widget.children.first() {
                 Some(child) => {
-                    self.tree
-                        .layout(self.widgets[child.0].layout_node)?
-                        .size
-                        .height
+                    let size = self.tree.layout(self.widgets[child.0].layout_node)?.size;
+                    if horizontal { size.width } else { size.height }
                 }
                 None => 0.0,
             };
-            if let WidgetKind::Scroll { offset_y } = &mut self.widgets[index].kind {
+            if let WidgetKind::Scroll { offset_y }
+            | WidgetKind::HorizontalScroll { offset_x: offset_y } = &mut self.widgets[index].kind
+            {
                 *offset_y = offset_y.clamp(0.0, (content_height - view_height).max(0.0));
             }
         }
@@ -178,6 +198,10 @@ impl<Action> Ui<Action> {
         };
         self.widgets[id.0].rect = rect;
         let child_origin = match &self.widgets[id.0].kind {
+            WidgetKind::HorizontalScroll { offset_x } => Point {
+                x: rect.x - *offset_x,
+                y: rect.y,
+            },
             WidgetKind::Scroll { offset_y } => Point {
                 x: rect.x,
                 y: rect.y - *offset_y,
@@ -199,10 +223,13 @@ impl<Action> Ui<Action> {
         self.set_scroll_offset(id, offset + delta_y)
     }
 
-    /// Sets a vertical scroll position, clamped to the laid-out content.
+    /// Sets the offset on this container's axis, clamped to the laid-out content.
     pub fn set_scroll_offset(&mut self, id: WidgetId, offset: f32) -> Result<(), UiError> {
         let widget = self.widget(id).ok_or(UiError::UnknownWidget(id))?;
-        if !matches!(widget.kind, WidgetKind::Scroll { .. }) {
+        if !matches!(
+            widget.kind,
+            WidgetKind::Scroll { .. } | WidgetKind::HorizontalScroll { .. }
+        ) {
             return Err(UiError::WrongWidgetKind {
                 id,
                 expected: "a scroll container",
@@ -210,16 +237,20 @@ impl<Action> Ui<Action> {
         }
         if !offset.is_finite() {
             return Err(UiError::InvalidWidgetValue {
-                property: "offset_y",
+                property: "scroll_offset",
             });
         }
         let rect = widget.rect;
-        let content_height = widget
-            .children
-            .first()
-            .map_or(0.0, |child| self.widgets[child.0].rect.height);
-        let offset = offset.clamp(0.0, (content_height - rect.height).max(0.0));
-        if let WidgetKind::Scroll { offset_y } = &mut self.widgets[id.0].kind {
+        let horizontal = self.scroll_horizontal(id);
+        let content_height = widget.children.first().map_or(0.0, |child| {
+            let rect = self.widgets[child.0].rect;
+            if horizontal { rect.width } else { rect.height }
+        });
+        let view_extent = if horizontal { rect.width } else { rect.height };
+        let offset = offset.clamp(0.0, (content_height - view_extent).max(0.0));
+        if let WidgetKind::Scroll { offset_y }
+        | WidgetKind::HorizontalScroll { offset_x: offset_y } = &mut self.widgets[id.0].kind
+        {
             if *offset_y == offset {
                 return Ok(());
             }
@@ -230,8 +261,8 @@ impl<Action> Ui<Action> {
             self.update_rects(
                 child,
                 Point {
-                    x: rect.x,
-                    y: rect.y - offset,
+                    x: rect.x - if horizontal { offset } else { 0.0 },
+                    y: rect.y - if horizontal { 0.0 } else { offset },
                 },
             )?;
         }
@@ -240,11 +271,25 @@ impl<Action> Ui<Action> {
 
     pub(super) fn scrollbar(&self, id: WidgetId) -> Option<Scrollbar> {
         let widget = &self.widgets[id.0];
-        let WidgetKind::Scroll { offset_y } = widget.kind else {
-            return None;
+        let offset_y = self.scroll_offset(id)?;
+        let horizontal = self.scroll_horizontal(id);
+        let actual = widget.rect;
+        let rect = if horizontal {
+            Rect {
+                x: actual.y,
+                y: actual.x,
+                width: actual.height,
+                height: actual.width,
+            }
+        } else {
+            actual
         };
-        let rect = widget.rect;
-        let content_height = self.widgets[widget.children.first()?.0].rect.height;
+        let content = self.widgets[widget.children.first()?.0].rect;
+        let content_height = if horizontal {
+            content.width
+        } else {
+            content.height
+        };
         if !widget.appearance.scroll_indicator
             || content_height <= rect.height + 1.0
             || rect.height < 48.0
@@ -261,22 +306,41 @@ impl<Action> Ui<Action> {
         let thumb_height = (track.height * rect.height / content_height).clamp(24.0, track.height);
         let max_offset = content_height - rect.height;
         let progress = (offset_y / max_offset).clamp(0.0, 1.0);
+        let thumb = Rect {
+            x: rect.x + rect.width - 10.0,
+            y: track.y + (track.height - thumb_height) * progress,
+            width: 6.0,
+            height: thumb_height,
+        };
+        let transpose = |r: Rect| {
+            if horizontal {
+                Rect {
+                    x: r.y,
+                    y: r.x,
+                    width: r.height,
+                    height: r.width,
+                }
+            } else {
+                r
+            }
+        };
         Some(Scrollbar {
-            track,
-            thumb: Rect {
-                x: rect.x + rect.width - 10.0,
-                y: track.y + (track.height - thumb_height) * progress,
-                width: 6.0,
-                height: thumb_height,
-            },
+            horizontal,
+            track: transpose(track),
+            thumb: transpose(thumb),
             max_offset,
         })
     }
 
     pub fn scroll_offset(&self, id: WidgetId) -> Option<f32> {
         match &self.widget(id)?.kind {
-            WidgetKind::Scroll { offset_y } => Some(*offset_y),
+            WidgetKind::Scroll { offset_y }
+            | WidgetKind::HorizontalScroll { offset_x: offset_y } => Some(*offset_y),
             _ => None,
         }
+    }
+
+    pub(super) fn scroll_horizontal(&self, id: WidgetId) -> bool {
+        matches!(self.widgets[id.0].kind, WidgetKind::HorizontalScroll { .. })
     }
 }

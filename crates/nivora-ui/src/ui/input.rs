@@ -69,12 +69,16 @@ impl<Action> Ui<Action> {
                 if let Some(id) = self.scrollbar_at(self.root, point)
                     && let Some(bar) = self.scrollbar(id)
                 {
-                    let grab_y =
-                        if point.y >= bar.thumb.y && point.y <= bar.thumb.y + bar.thumb.height {
-                            point.y - bar.thumb.y
-                        } else {
-                            bar.thumb.height * 0.5
-                        };
+                    let (position, start, extent) = if bar.horizontal {
+                        (point.x, bar.thumb.x, bar.thumb.width)
+                    } else {
+                        (point.y, bar.thumb.y, bar.thumb.height)
+                    };
+                    let grab_y = if position >= start && position <= start + extent {
+                        position - start
+                    } else {
+                        extent * 0.5
+                    };
                     self.pressed = None;
                     self.pointer = None;
                     self.focus_visible = false;
@@ -91,6 +95,8 @@ impl<Action> Ui<Action> {
                 });
                 if let Some(id) = id {
                     let _ = self.focus(id);
+                    #[cfg(feature = "text-input")]
+                    self.place_text_cursor(id, point);
                     self.focus_visible = false;
                 } else {
                     self.clear_focus();
@@ -128,15 +134,21 @@ impl<Action> Ui<Action> {
                 {
                     return self.set_slider_from_point(id, point.x);
                 }
+                let horizontal = self
+                    .pointer
+                    .as_ref()
+                    .and_then(|gesture| gesture.scroll)
+                    .is_some_and(|id| self.scroll_horizontal(id));
+                let coordinate = |point: Point| if horizontal { point.x } else { point.y };
                 if let Some(gesture) = &mut self.pointer {
-                    let distance = (point.y - gesture.start.y).abs();
+                    let distance = (coordinate(point) - coordinate(gesture.start)).abs();
                     let was_dragging = gesture.dragging;
                     if gesture.scroll.is_some() && (was_dragging || distance >= 6.0) {
                         gesture.dragging = true;
                         let delta = if was_dragging {
-                            gesture.last.y - point.y
+                            coordinate(gesture.last) - coordinate(point)
                         } else {
-                            gesture.start.y - point.y
+                            coordinate(gesture.start) - coordinate(point)
                         };
                         self.pressed = None;
                         let scroll = gesture.scroll;
@@ -156,6 +168,21 @@ impl<Action> Ui<Action> {
                 }
                 None
             }
+            InputEvent::Scroll2D {
+                position,
+                delta_x,
+                delta_y,
+            } => {
+                if let Some(id) = self.scroll_at(position) {
+                    let delta = if self.scroll_horizontal(id) {
+                        delta_x
+                    } else {
+                        delta_y
+                    };
+                    let _ = self.scroll_by(id, delta);
+                }
+                None
+            }
             _ => None,
         }
     }
@@ -165,7 +192,10 @@ impl<Action> Ui<Action> {
         if !widget.visible || !widget.enabled {
             return None;
         }
-        if matches!(widget.kind, WidgetKind::Scroll { .. }) {
+        if matches!(
+            widget.kind,
+            WidgetKind::Scroll { .. } | WidgetKind::HorizontalScroll { .. }
+        ) {
             if !widget.rect.contains(point) {
                 return None;
             }
@@ -195,9 +225,13 @@ impl<Action> Ui<Action> {
             self.scrollbar_drag = None;
             return;
         };
-        let travel = bar.track.height - bar.thumb.height;
+        let (position, start, travel) = if bar.horizontal {
+            (point.x, bar.track.x, bar.track.width - bar.thumb.width)
+        } else {
+            (point.y, bar.track.y, bar.track.height - bar.thumb.height)
+        };
         if travel > 0.0 {
-            let progress = ((point.y - bar.track.y - drag.grab_y) / travel).clamp(0.0, 1.0);
+            let progress = ((position - start - drag.grab_y) / travel).clamp(0.0, 1.0);
             let _ = self.set_scroll_offset(drag.id, progress * bar.max_offset);
         }
     }
@@ -237,13 +271,31 @@ impl<Action> Ui<Action> {
         let mut ancestor = self.widgets[id.0].parent;
         while let Some(parent) = ancestor {
             let next = self.widgets[parent.0].parent;
-            if matches!(self.widgets[parent.0].kind, WidgetKind::Scroll { .. }) {
+            if matches!(
+                self.widgets[parent.0].kind,
+                WidgetKind::Scroll { .. } | WidgetKind::HorizontalScroll { .. }
+            ) {
                 let view = self.widgets[parent.0].rect;
                 let target = self.widgets[id.0].rect;
-                let delta = if target.y < view.y {
-                    target.y - view.y
-                } else if target.y + target.height > view.y + view.height {
-                    target.y + target.height - view.y - view.height
+                let (start, end, view_start, view_end) = if self.scroll_horizontal(parent) {
+                    (
+                        target.x,
+                        target.x + target.width,
+                        view.x,
+                        view.x + view.width,
+                    )
+                } else {
+                    (
+                        target.y,
+                        target.y + target.height,
+                        view.y,
+                        view.y + view.height,
+                    )
+                };
+                let delta = if start < view_start {
+                    start - view_start
+                } else if end > view_end {
+                    end - view_end
                 } else {
                     0.0
                 };
