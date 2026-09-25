@@ -58,7 +58,7 @@ impl<Action> Default for Dropdown<Action> {
     }
 }
 
-impl<Action: Clone> Dropdown<Action> {
+impl<Action> Dropdown<Action> {
     /// Builds a translucent overlay without a full-width sheet or footer.
     pub fn build(self, theme: Theme) -> Result<Ui<Action>, UiError> {
         if !self.options.is_empty() && self.selected >= self.options.len() {

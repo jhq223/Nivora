@@ -50,7 +50,7 @@ GLES2 的 EGL 离屏示例：
 cargo run -p nivora-render-gles2 --example egl_snapshot -- target/gles2-snapshot.bmp
 ~~~
 
-EGL 库不在系统搜索路径时，设置 `NIVORA_EGL_LIBRARY`。Windows 下还需提供配套的 `libGLESv2.dll`。输出路径后的宽高参数可省略。像素回读测试命令：`cargo test -p nivora-render-gles2 --example egl_snapshot`。
+EGL 库不在系统搜索路径时，设置 `NIVORA_EGL_LIBRARY`。Windows 下还需提供配套的 `libGLESv2.dll`。输出路径后的宽高参数可省略。依赖 EGL 的测试默认忽略；准备好 EGL 后，运行 `cargo test -p nivora-render-gles2 --example egl_snapshot -- --ignored`，检查像素回读、缓存回收和资源释放。设置 `NIVORA_REQUIRE_ES2=1` 可要求使用 ES 2 上下文。
 
 | 环境变量 | 用途 |
 | --- | --- |

@@ -8,7 +8,13 @@ use nivora_ui::{
 struct Text(Cell<usize>);
 
 impl TextMeasurer for Text {
-    fn measure_text(&self, text: &str, font_size: f32, _max_width: Option<f32>) -> Size {
+    fn measure_text(
+        &self,
+        text: &str,
+        style: nivora_platform::TextStyle,
+        _max_width: Option<f32>,
+    ) -> Size {
+        let font_size = style.font_size;
         self.0.set(self.0.get() + 1);
         Size {
             width: text.chars().count() as f32 * font_size * 0.5,
@@ -136,7 +142,13 @@ fn single_line_uses_grapheme_safe_ellipsis_and_restores_full_text_on_focus() -> 
 struct WrappingText;
 
 impl TextMeasurer for WrappingText {
-    fn measure_text(&self, text: &str, font_size: f32, max_width: Option<f32>) -> Size {
+    fn measure_text(
+        &self,
+        text: &str,
+        style: nivora_platform::TextStyle,
+        max_width: Option<f32>,
+    ) -> Size {
+        let font_size = style.font_size;
         let full_width = text.chars().count() as f32 * font_size * 0.5;
         let lines = max_width
             .filter(|width| *width > 0.0)

@@ -5,6 +5,67 @@ use std::time::Duration;
 struct Text;
 
 #[test]
+fn dialog_content_actions_stay_open_and_footer_actions_close() -> Result<(), UiError> {
+    use std::{cell::RefCell, rc::Rc};
+    let theme = Theme::light();
+    let ids = Rc::new(RefCell::new(Vec::new()));
+    let capture = ids.clone();
+    let mut nav = Navigator::new(theme.page::<u8>()?);
+    nav.push_dialog(
+        theme,
+        Dialog::new("Settings")
+            .content(move |ui, parent| {
+                capture
+                    .borrow_mut()
+                    .push(ui.insert(parent, theme.toggle("Toggle", false, 1))?);
+                capture
+                    .borrow_mut()
+                    .push(ui.insert(parent, theme.slider("Slider", 0.5, 0.1, 2))?);
+                capture
+                    .borrow_mut()
+                    .push(ui.insert(parent, theme.button("Preview", 3))?);
+                Ok(())
+            })
+            .button("OK", 4),
+    )?;
+    nav.layout(
+        Size {
+            width: 800.0,
+            height: 480.0,
+        },
+        &Text,
+    )?;
+    let footer = nav.active().focused().unwrap();
+    let ids = ids.borrow();
+    for (id, key, action) in [
+        (ids[0], Key::Accept, 1),
+        (ids[1], Key::Right, 2),
+        (ids[2], Key::Accept, 3),
+    ] {
+        nav.active_mut().focus(id)?;
+        assert_eq!(
+            nav.handle(InputEvent::KeyDown(key)),
+            Some(NavigationEvent::Action(action))
+        );
+        assert_eq!(nav.depth(), 2);
+    }
+    let point = nav.active().rect(ids[0]).unwrap().center();
+    nav.handle(InputEvent::PointerDown(point));
+    assert_eq!(
+        nav.handle(InputEvent::PointerUp(point)),
+        Some(NavigationEvent::Action(1))
+    );
+    assert_eq!(nav.depth(), 2);
+    nav.active_mut().focus(footer)?;
+    assert_eq!(
+        nav.handle(InputEvent::KeyDown(Key::Accept)),
+        Some(NavigationEvent::Action(4))
+    );
+    assert_eq!(nav.depth(), 1);
+    Ok(())
+}
+
+#[test]
 fn a_modal_scrollbar_captures_drag_without_dismissing_the_dialog() -> Result<(), UiError> {
     let theme = Theme::light();
     let mut navigator = Navigator::<u8>::new(theme.page()?);
@@ -52,7 +113,13 @@ fn a_modal_scrollbar_captures_drag_without_dismissing_the_dialog() -> Result<(),
 }
 
 impl TextMeasurer for Text {
-    fn measure_text(&self, text: &str, font_size: f32, max_width: Option<f32>) -> Size {
+    fn measure_text(
+        &self,
+        text: &str,
+        style: nivora_platform::TextStyle,
+        max_width: Option<f32>,
+    ) -> Size {
+        let font_size = style.font_size;
         let width = text.chars().count() as f32 * font_size * 0.5;
         let lines = max_width
             .filter(|width| *width > 0.0)

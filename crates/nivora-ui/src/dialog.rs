@@ -10,7 +10,8 @@ type DialogContent<Action> = Box<dyn FnOnce(&mut Ui<Action>, WidgetId) -> Result
 /// A message dialog with up to three typed actions.
 ///
 /// Build it with [`Navigator::push_dialog`](crate::Navigator::push_dialog).
-/// Selecting a button starts its exit animation and returns the action.
+/// Selecting a footer button starts its exit animation and returns the action.
+/// Controls added through `content` emit actions while keeping the dialog open.
 /// [`content`](Self::content) can insert application widgets above the actions.
 pub struct Dialog<Action> {
     title: Option<String>,
@@ -68,7 +69,7 @@ impl<Action> Dialog<Action> {
     }
 }
 
-fn separator<Action: Clone>(
+fn separator<Action>(
     ui: &mut Ui<Action>,
     parent: WidgetId,
     theme: Theme,
@@ -100,7 +101,7 @@ fn separator<Action: Clone>(
     Ok(())
 }
 
-fn button<Action: Clone>(
+fn button<Action>(
     ui: &mut Ui<Action>,
     parent: WidgetId,
     theme: Theme,
@@ -134,9 +135,16 @@ fn button<Action: Clone>(
     )
 }
 
-impl<Action: Clone> Dialog<Action> {
+impl<Action> Dialog<Action> {
     /// Builds a translucent UI page. Use `Navigator::push_dialog` for automatic dismissal.
     pub fn build(self, theme: Theme) -> Result<Ui<Action>, UiError> {
+        self.build_with_buttons(theme).map(|(ui, _)| ui)
+    }
+
+    pub(crate) fn build_with_buttons(
+        self,
+        theme: Theme,
+    ) -> Result<(Ui<Action>, Vec<WidgetId>), UiError> {
         if self.buttons.len() > 3 {
             return Err(UiError::TooManyDialogButtons);
         }
@@ -281,6 +289,7 @@ impl<Action: Clone> Dialog<Action> {
         )?;
 
         let mut buttons = self.buttons;
+        let mut dismissal_buttons = Vec::with_capacity(buttons.len());
         let third = (buttons.len() == 3).then(|| buttons.pop().unwrap());
         let mut third_id = None;
         if let Some((label, action)) = third {
@@ -297,6 +306,7 @@ impl<Action: Clone> Dialog<Action> {
                 }),
             )?;
             third_id = Some(button(&mut ui, row, theme, label, action)?);
+            dismissal_buttons.extend(third_id);
         }
         if !buttons.is_empty() {
             separator(&mut ui, panel, theme, false)?;
@@ -318,6 +328,7 @@ impl<Action: Clone> Dialog<Action> {
                 }
                 let id = button(&mut ui, row, theme, label, action)?;
                 button_ids.push(id);
+                dismissal_buttons.push(id);
             }
             let selected = if self.default_button == 2 {
                 third_id
@@ -333,6 +344,6 @@ impl<Action: Clone> Dialog<Action> {
         } else if let Some(third_id) = third_id {
             ui.focus(third_id)?;
         }
-        Ok(ui)
+        Ok((ui, dismissal_buttons))
     }
 }

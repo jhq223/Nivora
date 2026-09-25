@@ -4,6 +4,48 @@ use nivora_ui::{Theme, UiError, VirtualList, WidgetSpec};
 struct FixedText;
 
 #[test]
+fn rejected_rebind_preserves_actions_and_can_be_retried() -> Result<(), UiError> {
+    let theme = Theme::light();
+    let mut ui = theme.page::<usize>()?;
+    let root = ui.root();
+    let mut list = VirtualList::new(&mut ui, root, 100, 48.0)?;
+    let size = Size {
+        width: 800.0,
+        height: 480.0,
+    };
+    let row = |i| theme.button(format!("Item {i}"), i);
+    list.update(&mut ui, size, &FixedText, row)?;
+    let original = list.mounted_range();
+    let ids: Vec<_> = original.clone().map(|i| list.widget_for(i)).collect();
+    ui.clear_focus();
+    ui.scroll_by(list.scroll_widget(), 480.0)?;
+    assert!(matches!(
+        list.update(&mut ui, size, &FixedText, |i| {
+            if i == 16 {
+                WidgetSpec::column()
+            } else {
+                row(i)
+            }
+        }),
+        Err(UiError::InvalidVirtualListItem)
+    ));
+    assert_eq!(list.mounted_range(), original);
+    for (i, id) in original.zip(ids) {
+        assert_eq!(list.widget_for(i), id);
+        ui.focus(id.unwrap())?;
+        assert_eq!(ui.focused_action(), Some(i));
+    }
+    ui.clear_focus();
+    ui.set_scroll_offset(list.scroll_widget(), 480.0)?;
+    list.update(&mut ui, size, &FixedText, row)?;
+    for i in list.mounted_range() {
+        ui.focus(list.widget_for(i).unwrap())?;
+        assert_eq!(ui.handle(InputEvent::KeyDown(Key::Accept)), Some(i));
+    }
+    Ok(())
+}
+
+#[test]
 fn scrollbar_drag_reaches_both_ends_without_activating_a_row() -> Result<(), UiError> {
     let theme = Theme::light();
     let mut ui = theme.page::<usize>()?;
@@ -101,7 +143,13 @@ fn scrolling_one_row_only_binds_the_new_item() -> Result<(), UiError> {
 }
 
 impl TextMeasurer for FixedText {
-    fn measure_text(&self, text: &str, _size: f32, _max_width: Option<f32>) -> Size {
+    fn measure_text(
+        &self,
+        text: &str,
+        style: nivora_platform::TextStyle,
+        _max_width: Option<f32>,
+    ) -> Size {
+        let _size = style.font_size;
         Size {
             width: text.len() as f32 * 8.0,
             height: 24.0,

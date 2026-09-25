@@ -255,12 +255,48 @@ impl GlyphAtlas {
         Ok((texture, 1, 1, index))
     }
 
-    pub fn destroy(self, gl: &glow::Context) {
+    pub fn page_count(&self) -> usize {
+        self.pages.len()
+    }
+
+    pub fn trim(&mut self, gl: &glow::Context) {
+        while self.pages.len() > self.cached_pages {
+            let Some(index) = self
+                .pages
+                .iter()
+                .enumerate()
+                .filter(|(_, page)| page.last_used != self.frame_index)
+                .min_by_key(|(_, page)| page.last_used)
+                .map(|(index, _)| index)
+            else {
+                break;
+            };
+            let last = self.pages.len() - 1;
+            let removed = self.pages.swap_remove(index);
+            // No batch in the current frame uses this page. Update references
+            // to the last page moved into its slot by swap_remove.
+            self.glyphs.retain(|_, entry| {
+                if let Some(glyph) = entry {
+                    if glyph.page_index == index {
+                        return false;
+                    }
+                    if glyph.page_index == last {
+                        glyph.page_index = index;
+                    }
+                }
+                true
+            });
+            unsafe { gl.delete_texture(removed.texture) };
+        }
+    }
+
+    pub fn destroy(&mut self, gl: &glow::Context) {
         // SAFETY: only textures created by this atlas are deleted, on the
         // original current context.
-        for page in self.pages {
+        for page in self.pages.drain(..) {
             unsafe { gl.delete_texture(page.texture) };
         }
+        self.glyphs.clear();
     }
 }
 

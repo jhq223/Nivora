@@ -201,7 +201,7 @@ pub struct ScreenFrame<Action> {
     status: WidgetId,
 }
 
-impl<Action: Clone> ScreenFrame<Action> {
+impl<Action> ScreenFrame<Action> {
     pub fn new(theme: Theme, title: impl Into<String>) -> Result<Self, UiError> {
         let mut ui = theme.page()?;
         let root = ui.root();
@@ -465,11 +465,7 @@ impl<Action: Clone> ScreenFrame<Action> {
     }
 }
 
-fn separator<Action: Clone>(
-    ui: &mut Ui<Action>,
-    parent: WidgetId,
-    theme: Theme,
-) -> Result<(), UiError> {
+fn separator<Action>(ui: &mut Ui<Action>, parent: WidgetId, theme: Theme) -> Result<(), UiError> {
     ui.insert(
         parent,
         WidgetSpec::row()

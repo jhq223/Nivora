@@ -458,9 +458,27 @@ impl DesignViewport {
     }
 }
 
-/// Text is measured by the same backend that renders it, so layout and pixels agree.
+/// Font selection and alignment shared by text measurement and shaping.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TextStyle {
+    pub font_size: f32,
+    pub font: FontRole,
+    pub align: TextAlign,
+}
+
+impl TextStyle {
+    pub const fn new(font_size: f32) -> Self {
+        Self {
+            font_size,
+            font: FontRole::Body,
+            align: TextAlign::Start,
+        }
+    }
+}
+
+/// Text is measured with the same style and shaping rules used to render it.
 pub trait TextMeasurer {
-    fn measure_text(&self, text: &str, font_size: f32, max_width: Option<f32>) -> Size;
+    fn measure_text(&self, text: &str, style: TextStyle, max_width: Option<f32>) -> Size;
 }
 
 /// Renders a display list into a target supplied by the host. Each graphics API

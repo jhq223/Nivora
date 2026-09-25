@@ -5,8 +5,39 @@ use nivora_ui::{Navigator, NotificationSide, Theme, Ui, UiError};
 
 struct Text(Cell<usize>);
 
+#[test]
+fn notification_queued_after_layout_waits_without_panicking_or_expiring() -> Result<(), UiError> {
+    let theme = Theme::light();
+    let mut nav = Navigator::new(theme.page::<()>()?);
+    let size = Size {
+        width: 800.0,
+        height: 480.0,
+    };
+    let text = Text(Cell::new(0));
+    nav.layout(size, &text)?;
+    nav.notify(theme, "queued");
+    assert!(
+        !nav.frame()
+            .commands
+            .iter()
+            .any(|c| matches!(c, DrawCommand::Text { text, .. } if text == "queued"))
+    );
+    assert!(nav.advance(Duration::from_secs(10)));
+    nav.layout(size, &text)?;
+    nav.advance(Duration::from_millis(300));
+    assert!(nav.frame().commands.iter().any(
+        |c| matches!(c, DrawCommand::Text { text, color, .. } if text == "queued" && color.a == 255)
+    ));
+    Ok(())
+}
+
 impl TextMeasurer for Text {
-    fn measure_text(&self, _text: &str, _font_size: f32, _max_width: Option<f32>) -> Size {
+    fn measure_text(
+        &self,
+        _text: &str,
+        _style: nivora_platform::TextStyle,
+        _max_width: Option<f32>,
+    ) -> Size {
         self.0.set(self.0.get() + 1);
         Size {
             width: 120.0,

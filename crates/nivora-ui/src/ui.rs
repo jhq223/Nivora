@@ -155,7 +155,32 @@ fn themed_slider_track(rect: Rect) -> Rect {
     }
 }
 
-impl<Action: Clone> Ui<Action> {
+impl<Action> Ui<Action> {
+    fn widget(&self, id: WidgetId) -> Option<&Widget<Action>> {
+        (id.1 == self.root.1)
+            .then(|| self.widgets.get(id.0))
+            .flatten()
+    }
+
+    pub(crate) fn validate_id(&self, id: WidgetId) -> Result<(), UiError> {
+        self.widget(id)
+            .map(|_| ())
+            .ok_or(UiError::UnknownWidget(id))
+    }
+
+    pub(crate) fn validate_leaf(&self, id: WidgetId) -> Result<(), UiError> {
+        let widget = self.widget(id).ok_or(UiError::UnknownWidget(id))?;
+        if !widget.children.is_empty()
+            || matches!(
+                widget.kind,
+                WidgetKind::Container | WidgetKind::Scroll { .. }
+            )
+        {
+            return Err(UiError::NotLeaf(id));
+        }
+        Ok(())
+    }
+
     /// Creates a page with the given background color.
     ///
     /// [`Theme::page`](crate::Theme::page) supplies a theme background.
@@ -185,7 +210,7 @@ impl<Action: Clone> Ui<Action> {
                 text_display_size: None,
                 measurements: Default::default(),
             }],
-            root: WidgetId(0),
+            root: WidgetId::root(),
             focused: None,
             hovered: None,
             focus_visible: true,
@@ -237,7 +262,10 @@ impl<Action: Clone> Ui<Action> {
     }
 
     /// Returns the action of the focused control without activating it.
-    pub fn focused_action(&self) -> Option<Action> {
+    pub fn focused_action(&self) -> Option<Action>
+    where
+        Action: Clone,
+    {
         self.focused.and_then(|id| self.action_for(id))
     }
 
@@ -281,7 +309,7 @@ impl<Action: Clone> Ui<Action> {
 
     /// Moves controller focus to an enabled, visible, focusable widget.
     pub fn focus(&mut self, id: WidgetId) -> Result<(), UiError> {
-        self.widgets.get(id.0).ok_or(UiError::UnknownWidget(id))?;
+        self.validate_id(id)?;
         if !self.is_focus_candidate(id) {
             return Err(UiError::NotFocusable(id));
         }
@@ -342,8 +370,8 @@ impl<Action: Clone> Ui<Action> {
         let animated_spinner = self.has_spinner
             && self.widgets.iter().enumerate().any(|(index, widget)| {
                 matches!(&widget.kind, WidgetKind::Spinner { .. })
-                    && self.is_visible_in_tree(WidgetId(index))
-                    && self.is_on_screen(WidgetId(index))
+                    && self.is_visible_in_tree(WidgetId(index, self.root.1))
+                    && self.is_on_screen(WidgetId(index, self.root.1))
             });
         if animated_spinner {
             self.spinner_phase = (self.spinner_phase + seconds).fract();
@@ -422,7 +450,7 @@ impl<Action: Clone> Ui<Action> {
 
     fn refresh_text_display(&mut self, measurer: &impl TextMeasurer) {
         for index in 0..self.widgets.len() {
-            let id = WidgetId(index);
+            let id = WidgetId(index, self.root.1);
             let widget = &self.widgets[index];
             let Some(text) = widget.kind.text() else {
                 continue;
@@ -435,7 +463,7 @@ impl<Action: Clone> Ui<Action> {
             if widget.text_display_size == Some(display_size) {
                 continue;
             }
-            let size = widget.appearance.font_size;
+            let style = widget.appearance.text_style();
             let flow = widget.appearance.text_flow;
             let full_width = widget.measure_text(measurer, None).width;
             let wraps = match flow {
@@ -457,7 +485,7 @@ impl<Action: Clone> Ui<Action> {
                     let middle = (low + high).div_ceil(2);
                     let mut candidate = String::from(&text[..ends[middle - 1]]);
                     candidate.push('…');
-                    if measurer.measure_text(&candidate, size, None).width <= bounds.width {
+                    if measurer.measure_text(&candidate, style, None).width <= bounds.width {
                         low = middle;
                     } else {
                         high = middle - 1;
@@ -485,10 +513,8 @@ impl<Action: Clone> Ui<Action> {
     }
 
     pub fn set_style(&mut self, id: WidgetId, style: Style) -> Result<(), UiError> {
-        let widget = self
-            .widgets
-            .get_mut(id.0)
-            .ok_or(UiError::UnknownWidget(id))?;
+        self.validate_id(id)?;
+        let widget = &mut self.widgets[id.0];
         if widget.style == style {
             return Ok(());
         }
@@ -501,15 +527,13 @@ impl<Action: Clone> Ui<Action> {
     }
 
     pub fn appearance(&self, id: WidgetId) -> Option<Appearance> {
-        self.widgets.get(id.0).map(|widget| widget.appearance)
+        self.widget(id).map(|widget| widget.appearance)
     }
 
     /// Updates paint styling; text metrics are invalidated only when text geometry changes.
     pub fn set_appearance(&mut self, id: WidgetId, appearance: Appearance) -> Result<(), UiError> {
-        let widget = self
-            .widgets
-            .get_mut(id.0)
-            .ok_or(UiError::UnknownWidget(id))?;
+        self.validate_id(id)?;
+        let widget = &mut self.widgets[id.0];
         let previous = widget.appearance;
         let text_changed = previous.font_size != appearance.font_size
             || previous.font != appearance.font
@@ -527,10 +551,8 @@ impl<Action: Clone> Ui<Action> {
     }
 
     pub fn set_visible(&mut self, id: WidgetId, visible: bool) -> Result<(), UiError> {
-        let widget = self
-            .widgets
-            .get_mut(id.0)
-            .ok_or(UiError::UnknownWidget(id))?;
+        self.validate_id(id)?;
+        let widget = &mut self.widgets[id.0];
         if widget.visible == visible {
             return Ok(());
         }
@@ -546,10 +568,8 @@ impl<Action: Clone> Ui<Action> {
     }
 
     pub fn set_enabled(&mut self, id: WidgetId, enabled: bool) -> Result<(), UiError> {
-        self.widgets
-            .get_mut(id.0)
-            .ok_or(UiError::UnknownWidget(id))?
-            .enabled = enabled;
+        self.validate_id(id)?;
+        self.widgets[id.0].enabled = enabled;
         if !enabled && self.pressed == Some(id) {
             self.pressed = None;
         }
@@ -558,10 +578,8 @@ impl<Action: Clone> Ui<Action> {
     }
 
     pub fn set_focusable(&mut self, id: WidgetId, focusable: bool) -> Result<(), UiError> {
-        self.widgets
-            .get_mut(id.0)
-            .ok_or(UiError::UnknownWidget(id))?
-            .focusable = focusable;
+        self.validate_id(id)?;
+        self.widgets[id.0].focusable = focusable;
         self.repair_focus();
         Ok(())
     }
@@ -600,14 +618,10 @@ impl<Action: Clone> Ui<Action> {
     /// This is useful for recycling the visible rows of a virtual list.
     /// Containers, scroll views, and widgets with children cannot be replaced.
     pub fn replace_leaf(&mut self, id: WidgetId, spec: WidgetSpec<Action>) -> Result<(), UiError> {
-        let widget = self.widgets.get(id.0).ok_or(UiError::UnknownWidget(id))?;
-        if !widget.children.is_empty()
-            || matches!(
-                widget.kind,
-                WidgetKind::Container | WidgetKind::Scroll { .. }
-            )
-            || matches!(spec.kind, WidgetKind::Container | WidgetKind::Scroll { .. })
-        {
+        self.validate_leaf(id)?;
+        spec.kind.validate()?;
+        let widget = &self.widgets[id.0];
+        if matches!(spec.kind, WidgetKind::Container | WidgetKind::Scroll { .. }) {
             return Err(UiError::NotLeaf(id));
         }
         let node = widget.layout_node;
@@ -658,10 +672,9 @@ impl<Action: Clone> Ui<Action> {
         mut style: Style,
         appearance: Appearance,
     ) -> Result<WidgetId, UiError> {
-        let parent_widget = self
-            .widgets
-            .get(parent.0)
-            .ok_or(UiError::UnknownWidget(parent))?;
+        self.validate_id(parent)?;
+        kind.validate()?;
+        let parent_widget = &self.widgets[parent.0];
         if !matches!(
             parent_widget.kind,
             WidgetKind::Container | WidgetKind::Scroll { .. } | WidgetKind::Button { .. }
@@ -678,7 +691,7 @@ impl<Action: Clone> Ui<Action> {
         }
         let spinner = matches!(&kind, WidgetKind::Spinner { .. });
         let parent_node = parent_widget.layout_node;
-        let id = WidgetId(self.widgets.len());
+        let id = WidgetId(self.widgets.len(), self.root.1);
         let layout_node = if kind.text().is_some() {
             self.tree.new_leaf_with_context(style.clone(), id)?
         } else {
@@ -713,10 +726,8 @@ impl<Action: Clone> Ui<Action> {
     }
 
     pub fn set_text(&mut self, id: WidgetId, text: impl Into<String>) -> Result<(), UiError> {
-        let widget = self
-            .widgets
-            .get_mut(id.0)
-            .ok_or(UiError::UnknownWidget(id))?;
+        self.validate_id(id)?;
+        let widget = &mut self.widgets[id.0];
         let text = text.into();
         if widget.kind.text() == Some(text.as_str()) {
             return Ok(());
@@ -727,8 +738,14 @@ impl<Action: Clone> Ui<Action> {
             WidgetKind::Toggle { label, .. }
             | WidgetKind::Checkbox { label, .. }
             | WidgetKind::SelectorCell { label, .. }
+            | WidgetKind::PromptHint { label, .. }
             | WidgetKind::Slider { label, .. } => *label = text,
-            _ => return Ok(()),
+            _ => {
+                return Err(UiError::WrongWidgetKind {
+                    id,
+                    expected: "a text-bearing widget",
+                });
+            }
         }
         self.tree.mark_dirty(widget.layout_node)?;
         widget.invalidate_text();
@@ -750,7 +767,7 @@ impl<Action: Clone> Ui<Action> {
 
     /// Reads a toggle or checkbox; returns `None` for other widget kinds.
     pub fn checked(&self, id: WidgetId) -> Option<bool> {
-        match &self.widgets.get(id.0)?.kind {
+        match &self.widget(id)?.kind {
             WidgetKind::Toggle { checked, .. } | WidgetKind::Checkbox { checked, .. } => {
                 Some(*checked)
             }
@@ -759,28 +776,31 @@ impl<Action: Clone> Ui<Action> {
     }
 
     pub fn selected(&self, id: WidgetId) -> Option<bool> {
-        match &self.widgets.get(id.0)?.kind {
+        match &self.widget(id)?.kind {
             WidgetKind::Choice { selected, .. } => Some(*selected),
             _ => None,
         }
     }
 
     pub fn set_selected(&mut self, id: WidgetId, selected: bool) -> Result<(), UiError> {
-        let widget = self
-            .widgets
-            .get_mut(id.0)
-            .ok_or(UiError::UnknownWidget(id))?;
+        self.validate_id(id)?;
+        let widget = &mut self.widgets[id.0];
         if let WidgetKind::Choice {
             selected: current, ..
         } = &mut widget.kind
         {
             *current = selected;
+        } else {
+            return Err(UiError::WrongWidgetKind {
+                id,
+                expected: "a choice",
+            });
         }
         Ok(())
     }
 
     pub fn selector_detail(&self, id: WidgetId) -> Option<&str> {
-        match &self.widgets.get(id.0)?.kind {
+        match &self.widget(id)?.kind {
             WidgetKind::SelectorCell { detail, .. } => Some(detail),
             _ => None,
         }
@@ -791,24 +811,25 @@ impl<Action: Clone> Ui<Action> {
         id: WidgetId,
         detail: impl Into<String>,
     ) -> Result<(), UiError> {
-        let widget = self
-            .widgets
-            .get_mut(id.0)
-            .ok_or(UiError::UnknownWidget(id))?;
+        self.validate_id(id)?;
+        let widget = &mut self.widgets[id.0];
         if let WidgetKind::SelectorCell {
             detail: current, ..
         } = &mut widget.kind
         {
             *current = detail.into();
+        } else {
+            return Err(UiError::WrongWidgetKind {
+                id,
+                expected: "a selector cell",
+            });
         }
         Ok(())
     }
 
     pub fn set_checked(&mut self, id: WidgetId, checked: bool) -> Result<(), UiError> {
-        let widget = self
-            .widgets
-            .get_mut(id.0)
-            .ok_or(UiError::UnknownWidget(id))?;
+        self.validate_id(id)?;
+        let widget = &mut self.widgets[id.0];
         if let WidgetKind::Toggle {
             checked: current, ..
         }
@@ -824,49 +845,60 @@ impl<Action: Clone> Ui<Action> {
             {
                 self.toggle_motion = None;
             }
+        } else {
+            return Err(UiError::WrongWidgetKind {
+                id,
+                expected: "a toggle or checkbox",
+            });
         }
         Ok(())
     }
 
     /// Reads a slider value in the inclusive range `0.0..=1.0`.
     pub fn slider_value(&self, id: WidgetId) -> Option<f32> {
-        match &self.widgets.get(id.0)?.kind {
+        match &self.widget(id)?.kind {
             WidgetKind::Slider { value, .. } => Some(*value),
             _ => None,
         }
     }
 
     pub fn progress_value(&self, id: WidgetId) -> Option<f32> {
-        match &self.widgets.get(id.0)?.kind {
+        match &self.widget(id)?.kind {
             WidgetKind::Progress { value } => Some(*value),
             _ => None,
         }
     }
 
     pub fn set_progress_value(&mut self, id: WidgetId, value: f32) -> Result<(), UiError> {
-        let widget = self
-            .widgets
-            .get_mut(id.0)
-            .ok_or(UiError::UnknownWidget(id))?;
-        if let WidgetKind::Progress { value: current } = &mut widget.kind
-            && value.is_finite()
-        {
-            *current = value.clamp(0.0, 1.0);
+        self.validate_id(id)?;
+        let widget = &mut self.widgets[id.0];
+        let WidgetKind::Progress { value: current } = &mut widget.kind else {
+            return Err(UiError::WrongWidgetKind {
+                id,
+                expected: "a progress bar",
+            });
+        };
+        if !value.is_finite() {
+            return Err(UiError::InvalidWidgetValue { property: "value" });
         }
+        *current = value.clamp(0.0, 1.0);
         Ok(())
     }
 
     /// Sets a slider value, clamping finite input to `0.0..=1.0`.
     pub fn set_slider_value(&mut self, id: WidgetId, value: f32) -> Result<(), UiError> {
-        let widget = self
-            .widgets
-            .get_mut(id.0)
-            .ok_or(UiError::UnknownWidget(id))?;
-        if let WidgetKind::Slider { value: current, .. } = &mut widget.kind
-            && value.is_finite()
-        {
-            *current = value.clamp(0.0, 1.0);
+        self.validate_id(id)?;
+        let widget = &mut self.widgets[id.0];
+        let WidgetKind::Slider { value: current, .. } = &mut widget.kind else {
+            return Err(UiError::WrongWidgetKind {
+                id,
+                expected: "a slider",
+            });
+        };
+        if !value.is_finite() {
+            return Err(UiError::InvalidWidgetValue { property: "value" });
         }
+        *current = value.clamp(0.0, 1.0);
         Ok(())
     }
 
@@ -920,7 +952,7 @@ impl<Action: Clone> Ui<Action> {
 
     fn first_focusable(&self) -> Option<WidgetId> {
         (0..self.widgets.len())
-            .map(WidgetId)
+            .map(|index| WidgetId(index, self.root.1))
             .find(|id| self.is_focus_candidate(*id))
     }
 
@@ -934,13 +966,19 @@ impl<Action: Clone> Ui<Action> {
         }
     }
 
-    fn action_for(&self, id: WidgetId) -> Option<Action> {
+    fn action_for(&self, id: WidgetId) -> Option<Action>
+    where
+        Action: Clone,
+    {
         (self.is_visible_in_tree(id) && self.is_enabled_in_tree(id))
             .then(|| self.widgets[id.0].kind.action().cloned())
             .flatten()
     }
 
-    fn activate(&mut self, id: WidgetId) -> Option<Action> {
+    fn activate(&mut self, id: WidgetId) -> Option<Action>
+    where
+        Action: Clone,
+    {
         if !self.is_focus_candidate(id) {
             return None;
         }
@@ -967,7 +1005,10 @@ impl<Action: Clone> Ui<Action> {
         self.action_for(id)
     }
 
-    fn adjust_slider(&mut self, id: WidgetId, delta: f32) -> Option<Action> {
+    fn adjust_slider(&mut self, id: WidgetId, delta: f32) -> Option<Action>
+    where
+        Action: Clone,
+    {
         if !self.is_focus_candidate(id) {
             return None;
         }
@@ -995,7 +1036,10 @@ impl<Action: Clone> Ui<Action> {
         None
     }
 
-    fn set_slider_from_point(&mut self, id: WidgetId, x: f32) -> Option<Action> {
+    fn set_slider_from_point(&mut self, id: WidgetId, x: f32) -> Option<Action>
+    where
+        Action: Clone,
+    {
         if !self.is_focus_candidate(id) {
             return None;
         }

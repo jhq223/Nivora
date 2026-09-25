@@ -22,7 +22,7 @@ cargo doc --workspace --no-deps
 
 ## 1. 构建页面
 
-`Ui<Action>` 保存控件树。应用定义 `Action`，使用主题、输入和导航接口时需实现 `Clone`。`WidgetSpec` 在插入前设置布局与外观。
+`Ui<Action>` 保存控件树。应用定义 `Action`；输入分发和 `focused_action` 需要 `Clone`，构建页面、布局和读写控件状态不需要。`WidgetSpec` 在插入前设置布局与外观。
 
 ~~~rust
 use nivora_ui::{Theme, Ui, UiError, WidgetId, WidgetSpec};
@@ -55,7 +55,7 @@ fn settings_page(theme: Theme) -> Result<(Ui<Action>, WidgetId, WidgetId), UiErr
 }
 ~~~
 
-`Ui::insert(parent, spec)` 返回 `WidgetId`。需要更新状态的控件应保存该 ID。`Ui::add` 分别接收 `WidgetKind`、Taffy `Style` 和 `Appearance`。滚动容器只能有一个直接子节点。
+`Ui::insert(parent, spec)` 返回不透明的 `WidgetId`，只能用于创建它的 `Ui`。跨页面使用时，读取接口返回 `None`，修改接口返回 `UiError::UnknownWidget`。页面重建后应保存新 ID。`Ui::add` 分别接收 `WidgetKind`、Taffy `Style` 和 `Appearance`。滚动容器只能有一个直接子节点。
 
 `WidgetSpec::layout(style)` 会替换整份布局样式；`update_layout(|style| ...)` 只修改指定字段，保留构造器的默认值。`appearance` 和 `update_appearance` 对外观使用相同规则。
 
@@ -92,7 +92,9 @@ ui.set_slider_value(volume, 0.75)?;
 | 滑块 | `slider_value` | `set_slider_value` |
 | 进度条 | `progress_value` | `set_progress_value` |
 
-滑块和进度条使用 `0.0..=1.0`。`focus`、`set_visible`、`set_enabled`、`set_text`、`set_style` 分别处理焦点、可见性、启用状态、文字和布局。修改文字或布局会自动使缓存布局失效。宿主更换字体或测量规则后，应调用 `invalidate_layout`。
+滑块和进度条使用 `0.0..=1.0`。数值 setter 会截断有限的越界值，拒绝 NaN 和无穷值。向不支持该操作的控件写入状态会返回 `UiError::WrongWidgetKind`。通过公开 `WidgetKind` 手工构造的数值也会在插入或替换时校验，非法值返回 `InvalidWidgetValue`。
+
+`focus`、`set_visible`、`set_enabled`、`set_text`、`set_style` 分别处理焦点、可见性、启用状态、文字和布局。修改文字或布局会自动使缓存布局失效。宿主更换字体或测量规则后，应调用 `invalidate_layout`。
 
 通过 `Ui::appearance` 和 `set_appearance` 读取或修改样式。颜色变化保留文字测量结果；字体和尺寸变化使其失效。
 
@@ -115,7 +117,7 @@ list.update(&mut ui, viewport, &renderer, |index| {
 
 滚动或缩放后调用 `update`；可见窗口没有变化时，它不会重新构建条目。`scroll_to_index` 可在代码中滚动到指定条目。把 Up/Down 先交给 `move_focus`，再按需交给普通的 `Ui::handle`，以便手柄焦点跨过当前挂载窗口。条目数据改变后调用 `invalidate`；条目数量改变时调用 `set_item_count`，随后再调用 `update`。`mounted_range` 和 `widget_for` 可查询当前索引与控件的对应关系。应用状态应使用条目索引或稳定数据 ID，因为槽位的 `WidgetId` 会被复用。
 
-`VirtualList` 只重新绑定新进入视口的条目，并为滚动条预留空间。条目必须是叶子控件；组合按钮卡片使用普通布局。
+`VirtualList` 只重新绑定新进入视口的条目，并为滚动条预留空间。条目必须是叶子控件；组合按钮卡片使用普通布局。条目校验失败时保留原有槽位与动作映射，修正数据后可再次调用 `update`。
 
 ## 3. 导航、弹窗和通知
 
@@ -143,11 +145,11 @@ let menu = Dropdown::new()
 navigator.push_dropdown(Theme::light(), menu)?;
 ~~~
 
-弹窗最多三个按钮；没有按钮的弹窗必须允许取消。`Dialog::content` 可在消息与底部按钮之间插入普通控件。调用 `push_dropdown_at(theme, anchor_id, menu)` 前，需要先布局当前页，才能取得锚点位置。可取消的下拉菜单支持返回键和点按外部关闭。
+弹窗最多三个底部操作按钮；没有按钮的弹窗必须允许取消。`Dialog::content` 可在消息与底部按钮之间插入普通控件。内容控件的动作正常返回，并保持弹窗打开；底部操作按钮会关闭弹窗。调用 `push_dropdown_at(theme, anchor_id, menu)` 前，需要先布局当前页，才能取得锚点位置。可取消的下拉菜单支持返回键和点按外部关闭。
 
 不透明页面以 140 ms 位移入场。布局后调用 `set_screen_transition_region(rect)` 可限定移动区域。弹窗使用淡入淡出动画。
 
-输入只发送给栈顶页面。`Navigator::handle` 返回 `NavigationEvent::Action(action)`、`PagePopped` 或 `BackAtRoot`。`dismiss` 启动退出动画，`pop` 立即移除页面。`notify` 和 `notify_on` 显示定时、不可交互的通知；`NotificationSide` 决定左右位置。
+输入只发送给栈顶页面。`Navigator::handle` 返回 `NavigationEvent::Action(action)`、`PagePopped` 或 `BackAtRoot`。`dismiss` 启动退出动画，`pop` 立即移除页面。`notify` 和 `notify_on` 排队添加定时、不可交互的通知；通知在下一次 `layout` 后显示，等待布局期间不计时。`NotificationSide` 决定左右位置。
 
 `ScreenFrame` 是可选的顶部栏、内容区、状态区和底部按键提示组合。先保存 `let content = screen.content();`，再调用 `screen.ui_mut().insert(content, ...)` 添加内容；用 `add_hint` 添加提示，最后通过 `into_ui` 取出页面。普通 `Ui` 页面无需这些部件。
 
@@ -224,30 +226,34 @@ ImageBackend::upload_image(
 
 `ImageOptions` 控制缩放、对齐、采样和透明度（`0..=255`，默认 `255`）。只设置部分字段时使用 `..Default::default()`。图片控件需要显式布局尺寸；未注册的资源显示占位图形。
 
-`nivora-platform::Frame` 是有序的 `DrawCommand` 列表，包含裁剪、填充、描边、焦点边框、阴影、文字和图片。自定义后端实现 `TextMeasurer` 与 `RenderBackend<Target>`；如需图片，还要实现 `ImageBackend<Context>`。文字测量应与实际绘制使用相同字体和排版规则。`nivora-text::TextLayout` 提供与图形 API 无关的 CPU 排版，两个现有后端都复用这套排版和显示列表。
+`nivora-platform::Frame` 是有序的 `DrawCommand` 列表，包含裁剪、填充、描边、焦点边框、阴影、文字和图片。自定义后端实现 `TextMeasurer` 与 `RenderBackend<Target>`；如需图片，还要实现 `ImageBackend<Context>`。`TextMeasurer::measure_text(text, style, max_width)` 接收 `TextStyle`，其中包含字号、`FontRole` 和对齐方式。测量与绘制须使用相同字体和排版规则。`nivora-text::TextLayout::buffer` 使用同一 `TextStyle` 创建排版结果，两个现有后端都复用这套排版和显示列表。
 
-使用 GLES2 时，宿主先创建 `glow::Context`，设为当前上下文，绑定目标帧缓冲，并负责交换缓冲。创建渲染器和每次调用所需的目标：
+使用 GLES2 时，宿主先创建 `glow::Context`，设为当前上下文，绑定目标帧缓冲，并负责交换缓冲。创建一个当前上下文作用域，渲染器借用这个作用域：
 
 ~~~rust,ignore
-use nivora_platform::{ImageBackend, RenderBackend, RgbaImage};
+use nivora_platform::RgbaImage;
 use nivora_render_gles2::{Gles2Renderer, Gles2Target};
 
-let mut renderer = unsafe { Gles2Renderer::with_body_font(&gl, font_bytes, "My UI Font")? };
+// 安全约定：直到 target 及其渲染器离开作用域，上下文始终在本线程保持当前状态。
+let target = unsafe { Gles2Target::new(&gl) };
+let mut renderer = Gles2Renderer::with_body_font(&target, font_bytes, "My UI Font")?;
 let image = RgbaImage::new(width, height, &rgba_pixels)?;
-ImageBackend::upload_image(&mut renderer, unsafe { Gles2Target::new(&gl) }, "cover", image)?;
+renderer.upload_image("cover", image)?;
 
 navigator.layout(viewport.logical_size(), &renderer)?;
 let frame = viewport.frame(navigator.frame());
-RenderBackend::render(&mut renderer, unsafe { Gles2Target::new(&gl) }, &frame)?;
+renderer.render(&frame)?;
 
-// 宿主销毁 GL 上下文之前：
-unsafe { renderer.destroy(&gl) };
+// 离开作用域会自动释放 GL 资源，? 提前返回和 panic 展开也适用。
+// 如需提前释放，可调用 drop(renderer)。
 ~~~
 
-后端将当前帧缓冲清为黑色，并修改视口、混合、裁剪、纹理、缓冲和顶点属性状态，不会恢复旧状态。帧缓冲尺寸至少应为 `frame.size`。图片上传使用 RGBA8；文字光栅化到可复用的字形图集。通过 `Gles2Options` 可按设备显存设置图集页尺寸和缓存页数，默认页尺寸为 1024×1024 RGBA8，缓存目标为四页；单帧需要更多字形时可临时超过这一数量。着色器使用 GLSL ES 1.00，无需 ES3 功能。销毁渲染器时，创建它的上下文仍须保持当前状态。
+后端将当前帧缓冲清为黑色，并修改视口、混合、裁剪、纹理、缓冲和顶点属性状态，不会恢复旧状态。帧缓冲尺寸至少应为 `frame.size`。图片上传使用 RGBA8；文字光栅化到可复用的字形图集。通过 `Gles2Options` 可按设备显存设置图集页尺寸和缓存页数，默认页尺寸为 1024×1024 RGBA8，缓存目标为四页；单帧需要更多字形时可临时超过这一数量，后续帧不再使用的多余页面会被释放。`glyph_atlas_pages()` 返回当前分配页数。着色器使用 GLSL ES 1.00，无需 ES3 功能。
+
+渲染器不能比借用的 `Gles2Target` 活得更久，也不能跨线程移动。宿主应在这两个对象离开作用域后解除绑定或销毁上下文。使用通用后端 trait 时，GLES2 的目标参数为 `()`，即 `RenderBackend::render(&mut renderer, (), &frame)` 和 `ImageBackend::upload_image(&mut renderer, (), "cover", image)`。
 
 ## 错误与示例
 
-控件构建和布局返回 `UiError`。`RgbaImage::new` 返回 `ImageDataError`；wgpu 图片上传返回 `ImageUploadError`；GLES2 资源、着色器和上传失败返回 `Gles2Error`。
+控件构建和布局返回 `UiError`；布局错误通过 `Error::source` 保留底层原因。`RgbaImage::new` 返回 `ImageDataError`；wgpu 图片上传返回 `ImageUploadError`，渲染返回 `WgpuError`，可区分文字准备与绘制失败并读取错误链；GLES2 资源、着色器和上传失败返回 `Gles2Error`。
 
 完整宿主示例见 [desktop.rs](../crates/nivora-render-wgpu/examples/desktop.rs)，离屏渲染见 [snapshot.rs](../crates/nivora-render-wgpu/examples/snapshot.rs)。

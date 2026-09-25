@@ -672,7 +672,13 @@ mod tests {
     struct FixedText;
 
     impl TextMeasurer for FixedText {
-        fn measure_text(&self, text: &str, _size: f32, _max_width: Option<f32>) -> Size {
+        fn measure_text(
+            &self,
+            text: &str,
+            style: nivora_platform::TextStyle,
+            _max_width: Option<f32>,
+        ) -> Size {
+            let _size = style.font_size;
             Size {
                 width: text.chars().count() as f32 * 9.0,
                 height: 24.0,

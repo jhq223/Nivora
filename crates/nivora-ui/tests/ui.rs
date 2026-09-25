@@ -108,7 +108,12 @@ fn changing_one_label_preserves_other_text_measurements() -> Result<(), UiError>
     use std::cell::RefCell;
     struct Measurer(RefCell<Vec<String>>);
     impl TextMeasurer for Measurer {
-        fn measure_text(&self, text: &str, _: f32, _: Option<f32>) -> Size {
+        fn measure_text(
+            &self,
+            text: &str,
+            _style: nivora_platform::TextStyle,
+            _: Option<f32>,
+        ) -> Size {
             self.0.borrow_mut().push(text.into());
             Size {
                 width: text.len() as f32 * 8.0,
@@ -174,7 +179,13 @@ fn appearance_updates_keep_measurements_for_color_changes_and_invalidate_font_ch
 }
 
 impl TextMeasurer for CountedText {
-    fn measure_text(&self, text: &str, _size: f32, _max_width: Option<f32>) -> Size {
+    fn measure_text(
+        &self,
+        text: &str,
+        style: nivora_platform::TextStyle,
+        _max_width: Option<f32>,
+    ) -> Size {
+        let _size = style.font_size;
         self.0.set(self.0.get() + 1);
         Size {
             width: text.len() as f32 * 8.0,
@@ -184,7 +195,13 @@ impl TextMeasurer for CountedText {
 }
 
 impl TextMeasurer for FixedText {
-    fn measure_text(&self, text: &str, _size: f32, _max_width: Option<f32>) -> Size {
+    fn measure_text(
+        &self,
+        text: &str,
+        style: nivora_platform::TextStyle,
+        _max_width: Option<f32>,
+    ) -> Size {
+        let _size = style.font_size;
         Size {
             width: text.len() as f32 * 8.0,
             height: 20.0,

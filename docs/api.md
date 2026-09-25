@@ -22,7 +22,7 @@ The host owns the window, graphics device, event loop, input devices, and extern
 
 ## 1. Build a typed page
 
-`Ui<Action>` stores the widget tree. Define `Action` in the application and derive `Clone` for the theme, input, and navigation APIs. `WidgetSpec` sets layout and appearance before insertion.
+`Ui<Action>` stores the widget tree. Define `Action` in the application; input dispatch and `focused_action` require `Clone`, while building pages, laying them out, and accessing widget state do not. `WidgetSpec` sets layout and appearance before insertion.
 
 ~~~rust
 use nivora_ui::{Theme, Ui, UiError, WidgetId, WidgetSpec};
@@ -55,7 +55,7 @@ fn settings_page(theme: Theme) -> Result<(Ui<Action>, WidgetId, WidgetId), UiErr
 }
 ~~~
 
-`Ui::insert(parent, spec)` returns a `WidgetId`. Save IDs for controls whose state changes. `Ui::add` takes `WidgetKind`, Taffy `Style`, and `Appearance` separately. A scroll container accepts one direct child.
+`Ui::insert(parent, spec)` returns an opaque `WidgetId` belonging to that `Ui`. Save IDs for controls whose state changes, and replace them when rebuilding the page. Passing an ID from another page to a mutator returns `UiError::UnknownWidget`; read accessors return `None` or `false`. `Ui::add` takes `WidgetKind`, Taffy `Style`, and `Appearance` separately. A scroll container accepts one direct child.
 
 `WidgetSpec::layout(style)` replaces the whole layout style. `update_layout(|style| ...)` changes selected fields while preserving the constructor's defaults. `appearance` and `update_appearance` work the same way for colors, text, borders, and focus styling.
 
@@ -94,7 +94,7 @@ ui.set_slider_value(volume, 0.75)?;
 | Slider | `slider_value` | `set_slider_value` |
 | Progress bar | `progress_value` | `set_progress_value` |
 
-Slider and progress values use the inclusive range `0.0..=1.0`. Focus, visibility, enabled state, text, and layout can be updated with `focus`, `set_visible`, `set_enabled`, `set_text`, and `set_style`. Text and layout changes invalidate cached layout automatically. Call `invalidate_layout` when the host replaces its font or text measurement rules.
+Slider and progress values use the inclusive range `0.0..=1.0`; their setters clamp finite values and reject NaN or infinity with `UiError::InvalidWidgetValue`. A setter used on the wrong kind of widget returns `UiError::WrongWidgetKind`. Insertion and leaf replacement also validate values supplied directly through `WidgetKind`, including slider steps and scroll offsets. Focus, visibility, enabled state, text, and layout can be updated with `focus`, `set_visible`, `set_enabled`, `set_text`, and `set_style`. Text and layout changes invalidate cached layout automatically. Call `invalidate_layout` when the host replaces its font or text measurement rules.
 
 Use `Ui::appearance` and `set_appearance` to read or change styling. Color changes preserve text measurements; font and size changes invalidate them.
 
@@ -117,7 +117,7 @@ list.update(&mut ui, viewport, &renderer, |index| {
 
 Call `update` after scrolling or resizing; it skips item construction while the mounted window is unchanged. `scroll_to_index` reveals an item programmatically. Route Up/Down through `move_focus` before the page's normal `Ui::handle` call so controller focus can cross a window boundary. Call `invalidate` after changing item data, or `set_item_count` when its length changes, then call `update`. `mounted_range` and `widget_for` expose the current item-to-widget mapping. Keep application state keyed by item index or a stable data ID, since a slot's `WidgetId` is reused for different items.
 
-`VirtualList` rebinds only entering rows and reserves a scrollbar gutter. Rows must be leaf widgets; use ordinary layouts for composite button cards.
+`VirtualList` rebinds only entering rows and reserves a scrollbar gutter. Rows must be leaf widgets; use ordinary layouts for composite button cards. New row descriptions are validated before changing the mounted mapping. If a description is rejected, the existing item-to-widget mapping and actions remain intact, so it is safe to correct the description and retry.
 
 ## 3. Navigate and show overlays
 
@@ -145,11 +145,11 @@ let menu = Dropdown::new()
 navigator.push_dropdown(Theme::light(), menu)?;
 ~~~
 
-A dialog supports zero to three buttons. A zero-button dialog must remain cancelable. `Dialog::content` accepts a closure that inserts normal widgets between the message and action row. `push_dropdown_at(theme, anchor_id, menu)` positions a menu beside an already laid-out widget; call `Navigator::layout` before using that anchor. A cancelable dropdown closes on Back or an outside tap.
+A dialog supports zero to three footer buttons. A zero-button dialog must remain cancelable. `Dialog::content` accepts a closure that inserts normal widgets between the message and action row. Content controls emit actions while keeping the dialog open; footer buttons start dismissal. `push_dropdown_at(theme, anchor_id, menu)` positions a menu beside an already laid-out widget; call `Navigator::layout` before using that anchor. A cancelable dropdown closes on Back or an outside tap.
 
 Animated opaque screens move into place over 140 ms. Call `set_screen_transition_region(rect)` after layout to limit movement to a content area. Modals fade in and out.
 
-Only the top page receives input. `Navigator::handle` returns `NavigationEvent::Action(action)`, `PagePopped`, or `BackAtRoot`. `dismiss` starts an exit animation; `pop` removes a page immediately. `notify` and `notify_on` show timed, noninteractive messages; `NotificationSide` selects the left or right stack.
+Only the top page receives input. `Navigator::handle` returns `NavigationEvent::Action(action)`, `PagePopped`, or `BackAtRoot`. `dismiss` starts an exit animation; `pop` removes a page immediately. `notify` and `notify_on` queue timed, noninteractive messages; `NotificationSide` selects the left or right stack. A new message is measured and becomes visible at the next `layout`. Its timer starts then, so queuing a message between layout and rendering is safe.
 
 `ScreenFrame` is an optional composition with a header, content slot, status slot, and footer hints. Add widgets under `screen.content()` using `screen.ui_mut()`, call `screen.add_hint(...)` as needed, and finish with `into_ui()`. Plain `Ui` pages can omit all of this.
 
@@ -226,30 +226,34 @@ ImageBackend::upload_image(
 
 `ImageOptions` controls scaling, alignment, sampling, and opacity (`0..=255`, default `255`). Use `..Default::default()` when setting individual fields. Image widgets require an explicit layout size. An unregistered asset renders as a placeholder.
 
-`nivora-platform` defines an ordered `Frame` of `DrawCommand` values: clipping, fills, strokes, focus rings, shadows, text, and images. A custom backend implements `TextMeasurer` and `RenderBackend<Target>`; image support uses `ImageBackend<Context>`. The text measurer used for layout should match the drawing face and shaping rules. `nivora-text::TextLayout` provides CPU measurement and shaping without a wgpu dependency. Both included renderers use this layout and consume the same display list.
+`nivora-platform` defines an ordered `Frame` of `DrawCommand` values: clipping, fills, strokes, focus rings, shadows, text, and images. A custom backend implements `TextMeasurer` and `RenderBackend<Target>`; image support uses `ImageBackend<Context>`. `TextMeasurer::measure_text(text, style, max_width)` receives a `TextStyle` with the font size, `FontRole`, and alignment. Measurement and drawing must use matching fonts and shaping rules. `nivora-text::TextLayout::buffer` uses the same `TextStyle` for CPU shaping without a wgpu dependency. Both included renderers use this layout and consume the same display list.
 
-For GLES2, create a `glow::Context` from the host's current context. The host also binds the destination framebuffer and swaps buffers. Construct the renderer and a fresh target while that context is current:
+For GLES2, create a `glow::Context` from the host's current context. The host also binds the destination framebuffer and swaps buffers. Create a current-context scope that the renderer borrows:
 
 ~~~rust,ignore
-use nivora_platform::{ImageBackend, RenderBackend, RgbaImage};
+use nivora_platform::RgbaImage;
 use nivora_render_gles2::{Gles2Renderer, Gles2Target};
 
-let mut renderer = unsafe { Gles2Renderer::with_body_font(&gl, font_bytes, "My UI Font")? };
+// SAFETY: keep this context current on this thread until the scope ends.
+let target = unsafe { Gles2Target::new(&gl) };
+let mut renderer = Gles2Renderer::with_body_font(&target, font_bytes, "My UI Font")?;
 let image = RgbaImage::new(width, height, &rgba_pixels)?;
-ImageBackend::upload_image(&mut renderer, unsafe { Gles2Target::new(&gl) }, "cover", image)?;
+renderer.upload_image("cover", image)?;
 
 navigator.layout(viewport.logical_size(), &renderer)?;
 let frame = viewport.frame(navigator.frame());
-RenderBackend::render(&mut renderer, unsafe { Gles2Target::new(&gl) }, &frame)?;
+renderer.render(&frame)?;
 
-// Before the host destroys the creating GL context:
-unsafe { renderer.destroy(&gl) };
+// Leaving the scope releases GL resources, including on `?` or panic unwind.
+// Use drop(renderer) if resources should be released earlier.
 ~~~
 
-The renderer clears the currently bound framebuffer to black and changes viewport, blend, scissor, texture, buffer, and vertex attribute state without restoring it. Use a framebuffer at least as large as `frame.size`. Image uploads use RGBA8 pixels; glyphs are rasterized into reusable atlas pages. `Gles2Options` can set page size and retained page count for a device's VRAM budget; the defaults are 1024×1024 RGBA8 pages with a four-page cache target. A frame needing more pages may temporarily exceed that target. The GLES2 shaders use GLSL ES 1.00 and do not require ES3 features. The host must call `destroy` while the creating context is current.
+The renderer clears the currently bound framebuffer to black and changes viewport, blend, scissor, texture, buffer, and vertex attribute state without restoring it. Use a framebuffer at least as large as `frame.size`. Image uploads use RGBA8 pixels; glyphs are rasterized into reusable atlas pages. `Gles2Options` can set page size and retained page count for a device's VRAM budget; the defaults are 1024×1024 RGBA8 pages with a four-page cache target. A frame needing more pages may temporarily exceed that target; subsequent frames release surplus pages they no longer use. `glyph_atlas_pages()` reports the current allocation. The GLES2 shaders use GLSL ES 1.00 and do not require ES3 features.
+
+The renderer cannot outlive its borrowed `Gles2Target` or move across threads. Unbind or destroy the host context only after both objects leave scope. When using the generic backend traits, the GLES2 target argument is `()`: `RenderBackend::render(&mut renderer, (), &frame)` and `ImageBackend::upload_image(&mut renderer, (), "cover", image)`.
 
 ## Errors and examples
 
-Construction and layout return `UiError`. `RgbaImage::new` returns `ImageDataError`; wgpu uploads return `ImageUploadError`; GLES2 resource, shader, and upload failures return `Gles2Error`.
+Construction and layout return `UiError`; layout errors preserve their cause through `Error::source`. `RgbaImage::new` returns `ImageDataError`; wgpu uploads return `ImageUploadError`. wgpu rendering returns `WgpuError`, distinguishing text preparation and drawing failures while preserving their error chain. GLES2 resource, shader, and upload failures return `Gles2Error`.
 
 For working host code, read [desktop.rs](../crates/nivora-render-wgpu/examples/desktop.rs) and [snapshot.rs](../crates/nivora-render-wgpu/examples/snapshot.rs).

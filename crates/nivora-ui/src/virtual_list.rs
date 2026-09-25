@@ -28,7 +28,7 @@ pub struct VirtualList {
 
 impl VirtualList {
     /// Adds a list under `parent`. The parent controls its available height.
-    pub fn new<Action: Clone>(
+    pub fn new<Action>(
         ui: &mut Ui<Action>,
         parent: WidgetId,
         count: usize,
@@ -137,13 +137,19 @@ impl VirtualList {
     ///
     /// Returns `true` when the mounted window changes. Repeated calls with an
     /// unchanged viewport and offset do not construct items or relayout.
-    pub fn update<Action: Clone>(
+    pub fn update<Action>(
         &mut self,
         ui: &mut Ui<Action>,
         viewport: Size,
         measurer: &impl TextMeasurer,
         mut item: impl FnMut(usize) -> WidgetSpec<Action>,
     ) -> Result<bool, UiError> {
+        for id in [self.scroll, self.before, self.rows, self.after] {
+            ui.validate_id(id)?;
+        }
+        for &id in &self.slots {
+            ui.validate_leaf(id)?;
+        }
         ui.layout(viewport, measurer)?;
         let view_height = ui
             .rect(self.scroll)
@@ -162,6 +168,24 @@ impl VirtualList {
             return Ok(false);
         }
 
+        // Construct and validate every changed row before rotating or rebinding
+        // live slots. A rejected item must leave the existing index/action map intact.
+        let old_len = self.slots.len();
+        let old_first = self.first;
+        let mut pending = Vec::new();
+        for slot in 0..desired.max(old_len) {
+            let index = first + slot;
+            if index < self.count
+                && (slot >= old_len
+                    || self.dirty
+                    || index < old_first
+                    || index >= old_first + old_len)
+            {
+                pending.push((slot, fixed_row(checked_item(item(index))?, self.row_height)));
+            }
+        }
+        let mut pending = pending.into_iter().peekable();
+
         let focused_index = ui.focused().and_then(|focused| {
             self.slots
                 .iter()
@@ -172,8 +196,6 @@ impl VirtualList {
         if focused_index.is_some() {
             ui.clear_focus();
         }
-        let old_len = self.slots.len();
-        let old_first = self.first;
         if old_len > 0 && first != old_first {
             if first > old_first {
                 self.slots.rotate_left((first - old_first) % old_len);
@@ -181,27 +203,20 @@ impl VirtualList {
                 self.slots.rotate_right((old_first - first) % old_len);
             }
         }
-        while self.slots.len() < desired {
-            let index = first + self.slots.len();
-            let id = ui.insert(
-                self.rows,
-                fixed_row(checked_item(item(index))?, self.row_height),
-            )?;
-            self.slots.push(id);
-        }
         for (slot, id) in self.slots.iter().copied().enumerate() {
             let index = first + slot;
             if index >= self.count {
                 ui.set_visible(id, false)?;
             } else {
                 ui.set_visible(id, true)?;
-                // New slots already contain their first item.
-                if slot < old_len
-                    && (self.dirty || index < old_first || index >= old_first + old_len)
-                {
-                    ui.replace_leaf(id, fixed_row(checked_item(item(index))?, self.row_height))?;
+                if pending.peek().is_some_and(|(index, _)| *index == slot) {
+                    let (_, spec) = pending.next().expect("checked above");
+                    ui.replace_leaf(id, spec)?;
                 }
             }
+        }
+        for (_, spec) in pending {
+            self.slots.push(ui.insert(self.rows, spec)?);
         }
         if first != old_first {
             ui.reorder_children(self.rows, &self.slots)?;
@@ -228,7 +243,7 @@ impl VirtualList {
     /// Reveals an item by index and refreshes the mounted rows.
     ///
     /// Returns `false` when `index` is outside the list.
-    pub fn scroll_to_index<Action: Clone>(
+    pub fn scroll_to_index<Action>(
         &mut self,
         ui: &mut Ui<Action>,
         index: usize,
@@ -265,7 +280,7 @@ impl VirtualList {
     ///
     /// Returns `false` when focus is outside the list or the direction is not
     /// vertical, so the page can handle that input normally.
-    pub fn move_focus<Action: Clone>(
+    pub fn move_focus<Action>(
         &mut self,
         ui: &mut Ui<Action>,
         direction: Key,
@@ -295,7 +310,7 @@ impl VirtualList {
         Ok(true)
     }
 
-    fn set_spacer_height<Action: Clone>(
+    fn set_spacer_height<Action>(
         &self,
         ui: &mut Ui<Action>,
         id: WidgetId,
@@ -332,6 +347,7 @@ fn fixed_row<Action>(item: WidgetSpec<Action>, height: f32) -> WidgetSpec<Action
 }
 
 fn checked_item<Action>(item: WidgetSpec<Action>) -> Result<WidgetSpec<Action>, UiError> {
+    item.kind.validate()?;
     if matches!(item.kind, WidgetKind::Container | WidgetKind::Scroll { .. }) {
         Err(UiError::InvalidVirtualListItem)
     } else {

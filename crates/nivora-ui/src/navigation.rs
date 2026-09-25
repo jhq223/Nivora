@@ -33,6 +33,7 @@ pub struct PageOptions {
 
 struct Page<Action> {
     ui: Ui<Action>,
+    dismiss_controls: Option<Vec<WidgetId>>,
     translucent: bool,
     mode: PageMode,
     entrance: Option<Entrance>,
@@ -145,7 +146,7 @@ pub struct Navigator<Action> {
     notifications: NotificationCenter,
 }
 
-impl<Action: Clone> Navigator<Action> {
+impl<Action> Navigator<Action> {
     /// Creates a navigator with one root page.
     pub fn new(root: Ui<Action>) -> Self {
         Self::with_root_options(root, PageOptions::default())
@@ -155,6 +156,7 @@ impl<Action: Clone> Navigator<Action> {
         Self {
             pages: vec![Page {
                 ui: root,
+                dismiss_controls: None,
                 translucent: options.translucent,
                 mode: PageMode::Screen { back: options.back },
                 entrance: None,
@@ -166,12 +168,14 @@ impl<Action: Clone> Navigator<Action> {
         }
     }
 
-    /// Displays a noninteractive message above the current page and modal.
+    /// Queues a noninteractive message above the current page and modal.
+    /// It becomes visible and starts its timer at the next layout.
     pub fn notify(&mut self, theme: Theme, text: impl Into<String>) {
         self.notify_on(theme, text, NotificationSide::Right);
     }
 
-    /// Displays a notification at the chosen edge, with a separate stack per edge.
+    /// Queues a notification at the chosen edge, with a separate stack per edge.
+    /// It becomes visible and starts its timer at the next layout.
     pub fn notify_on(&mut self, theme: Theme, text: impl Into<String>, side: NotificationSide) {
         self.notifications.notify(theme, text.into(), side);
     }
@@ -228,6 +232,7 @@ impl<Action: Clone> Navigator<Action> {
         }
         self.pages.push(Page {
             ui,
+            dismiss_controls: None,
             translucent: options.translucent,
             mode: PageMode::Screen { back: options.back },
             entrance: None,
@@ -275,6 +280,7 @@ impl<Action: Clone> Navigator<Action> {
             top,
             Page {
                 ui,
+                dismiss_controls: None,
                 translucent: options.translucent,
                 mode: PageMode::Screen { back: options.back },
                 entrance: None,
@@ -287,8 +293,12 @@ impl<Action: Clone> Navigator<Action> {
     /// Adds a modal dialog above the active page.
     pub fn push_dialog(&mut self, theme: Theme, dialog: Dialog<Action>) -> Result<(), UiError> {
         let cancelable = dialog.is_cancelable();
-        let ui = dialog.build(theme)?;
+        let (ui, buttons) = dialog.build_with_buttons(theme)?;
         self.push_modal(ui, cancelable, false, 0.0, Duration::from_millis(200));
+        self.pages
+            .last_mut()
+            .expect("dialog was pushed")
+            .dismiss_controls = Some(buttons);
         Ok(())
     }
 
@@ -337,6 +347,7 @@ impl<Action: Clone> Navigator<Action> {
         }
         self.pages.push(Page {
             ui,
+            dismiss_controls: None,
             translucent: true,
             mode: PageMode::Modal {
                 cancelable,
@@ -473,7 +484,10 @@ impl<Action: Clone> Navigator<Action> {
     }
 
     /// Dispatches input to the top page and handles modal or Back behavior.
-    pub fn handle(&mut self, event: InputEvent) -> Option<NavigationEvent<Action>> {
+    pub fn handle(&mut self, event: InputEvent) -> Option<NavigationEvent<Action>>
+    where
+        Action: Clone,
+    {
         if self
             .exiting
             .as_ref()
@@ -527,8 +541,14 @@ impl<Action: Clone> Navigator<Action> {
                 Some(NavigationEvent::BackAtRoot)
             };
         }
-        let action = self.active_mut().handle(event)?;
-        if matches!(self.pages.last()?.mode, PageMode::Modal { .. }) {
+        let (source, action) = self.active_mut().handle_with_source(event)?;
+        let page = self.pages.last()?;
+        if matches!(page.mode, PageMode::Modal { .. })
+            && page
+                .dismiss_controls
+                .as_ref()
+                .is_none_or(|buttons| buttons.contains(&source))
+        {
             self.dismiss();
         }
         Some(NavigationEvent::Action(action))
@@ -544,7 +564,12 @@ mod tests {
     struct NoText;
 
     impl TextMeasurer for NoText {
-        fn measure_text(&self, _text: &str, _font_size: f32, _max_width: Option<f32>) -> Size {
+        fn measure_text(
+            &self,
+            _text: &str,
+            _style: nivora_platform::TextStyle,
+            _max_width: Option<f32>,
+        ) -> Size {
             Size::default()
         }
     }

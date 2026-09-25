@@ -50,7 +50,7 @@ The EGL example exercises the GLES2 renderer offscreen:
 cargo run -p nivora-render-gles2 --example egl_snapshot -- target/gles2-snapshot.bmp
 ~~~
 
-Set `NIVORA_EGL_LIBRARY` if EGL is outside the system search path. On Windows, its companion `libGLESv2.dll` must also be discoverable. Width and height after the output path are optional. For pixel readback checks, run `cargo test -p nivora-render-gles2 --example egl_snapshot`.
+Set `NIVORA_EGL_LIBRARY` if EGL is outside the system search path. On Windows, its companion `libGLESv2.dll` must also be discoverable. Width and height after the output path are optional. EGL-dependent tests are ignored by default; with EGL available, run `cargo test -p nivora-render-gles2 --example egl_snapshot -- --ignored` for pixel readback, cache, and resource cleanup checks. Set `NIVORA_REQUIRE_ES2=1` to require an ES 2 context.
 
 | Environment variable | Use |
 | --- | --- |

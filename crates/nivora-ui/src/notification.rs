@@ -77,7 +77,7 @@ impl NotificationCenter {
             {
                 let text = measurer.measure_text(
                     &notification.text,
-                    FONT_SIZE,
+                    nivora_platform::TextStyle::new(FONT_SIZE),
                     Some((width - PADDING_X * 2.0).max(1.0)),
                 );
                 notification.measured = Some((width, text.height + PADDING_Y * 2.0));
@@ -87,7 +87,9 @@ impl NotificationCenter {
 
     pub(crate) fn advance(&mut self, delta: Duration) -> bool {
         for notification in &mut self.entries {
-            notification.elapsed += delta.as_secs_f32();
+            if notification.measured.is_some() {
+                notification.elapsed += delta.as_secs_f32();
+            }
         }
         self.entries
             .retain(|notification| notification.elapsed < TOTAL);
@@ -98,9 +100,11 @@ impl NotificationCenter {
         let mut left_y = TOP;
         let mut right_y = TOP;
         for notification in &self.entries {
-            let (width, height) = notification
-                .measured
-                .expect("notifications are measured by layout");
+            // Notifications queued after layout become visible on the next
+            // layout pass. Until then they neither paint nor consume their lifetime.
+            let Some((width, height)) = notification.measured else {
+                continue;
+            };
             let margin = EDGE.min((frame.size.width - width).max(0.0) / 2.0);
             let (x, y) = match notification.side {
                 NotificationSide::Left => {

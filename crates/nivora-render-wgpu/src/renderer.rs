@@ -15,6 +15,43 @@ use crate::{
     image::{ImagePipeline, ImageUploadError, ImageVertex, append_image_quad, image_quad},
 };
 
+/// Recoverable failures while preparing or drawing a display list.
+#[derive(Debug)]
+pub enum WgpuError {
+    TextPrepare(glyphon::PrepareError),
+    TextRender(glyphon::RenderError),
+}
+
+impl std::fmt::Display for WgpuError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::TextPrepare(error) => write!(f, "text preparation failed: {error}"),
+            Self::TextRender(error) => write!(f, "text rendering failed: {error}"),
+        }
+    }
+}
+
+impl Error for WgpuError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::TextPrepare(error) => Some(error),
+            Self::TextRender(error) => Some(error),
+        }
+    }
+}
+
+impl From<glyphon::PrepareError> for WgpuError {
+    fn from(error: glyphon::PrepareError) -> Self {
+        Self::TextPrepare(error)
+    }
+}
+
+impl From<glyphon::RenderError> for WgpuError {
+    fn from(error: glyphon::RenderError) -> Self {
+        Self::TextRender(error)
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Clip {
     left: u32,
@@ -450,7 +487,7 @@ impl WgpuRenderer {
         queue: &wgpu::Queue,
         view: &wgpu::TextureView,
         frame: &Frame,
-    ) -> Result<(), Box<dyn Error>> {
+    ) -> Result<(), WgpuError> {
         let width = frame.size.width.ceil() as u32;
         let height = frame.size.height.ceil() as u32;
         if width == 0 || height == 0 {
@@ -544,10 +581,12 @@ impl WgpuRenderer {
                                 buffer: TextLayout::buffer(
                                     &mut fonts,
                                     text,
-                                    *font_size,
+                                    nivora_platform::TextStyle {
+                                        font_size: *font_size,
+                                        font: *font,
+                                        align: *align,
+                                    },
                                     Some(bounds.width),
-                                    *align,
-                                    *font,
                                 ),
                                 last_used: frame_index,
                             })
@@ -720,7 +759,7 @@ impl WgpuRenderer {
 }
 
 impl<'a> RenderBackend<WgpuTarget<'a>> for WgpuRenderer {
-    type Error = Box<dyn Error>;
+    type Error = WgpuError;
 
     fn render(&mut self, target: WgpuTarget<'a>, frame: &Frame) -> Result<(), Self::Error> {
         self.render(target.device, target.queue, target.view, frame)
@@ -746,8 +785,13 @@ impl<'a> ImageBackend<WgpuUpload<'a>> for WgpuRenderer {
 }
 
 impl TextMeasurer for WgpuRenderer {
-    fn measure_text(&self, text: &str, font_size: f32, max_width: Option<f32>) -> Size {
-        self.layout.measure_text(text, font_size, max_width)
+    fn measure_text(
+        &self,
+        text: &str,
+        style: nivora_platform::TextStyle,
+        max_width: Option<f32>,
+    ) -> Size {
+        self.layout.measure_text(text, style, max_width)
     }
 }
 

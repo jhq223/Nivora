@@ -6,7 +6,12 @@ use nivora_ui::{SpinnerSize, Theme, UiError};
 struct Text;
 
 impl TextMeasurer for Text {
-    fn measure_text(&self, _text: &str, _font_size: f32, _max_width: Option<f32>) -> Size {
+    fn measure_text(
+        &self,
+        _text: &str,
+        _style: nivora_platform::TextStyle,
+        _max_width: Option<f32>,
+    ) -> Size {
         Size::default()
     }
 }

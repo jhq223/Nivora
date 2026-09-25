@@ -4,7 +4,7 @@ use nivora_platform::TextMeasurer;
 use taffy::prelude::{AvailableSpace, Dimension, NodeId};
 use taffy::style::LengthPercentageAuto;
 
-impl<Action: Clone> Ui<Action> {
+impl<Action> Ui<Action> {
     pub fn layout(&mut self, viewport: Size, measurer: &impl TextMeasurer) -> Result<(), UiError> {
         let viewport_changed = self.viewport != viewport;
         if !viewport_changed && !self.layout_dirty {
@@ -31,7 +31,7 @@ impl<Action: Clone> Ui<Action> {
                         .children
                         .first()
                         .copied()
-                        .map(|child| (WidgetId(index), child))
+                        .map(|child| (WidgetId(index, self.root.1), child))
                 } else {
                     None
                 }
@@ -201,9 +201,17 @@ impl<Action: Clone> Ui<Action> {
 
     /// Sets a vertical scroll position, clamped to the laid-out content.
     pub fn set_scroll_offset(&mut self, id: WidgetId, offset: f32) -> Result<(), UiError> {
-        let widget = self.widgets.get(id.0).ok_or(UiError::UnknownWidget(id))?;
-        if !offset.is_finite() || !matches!(widget.kind, WidgetKind::Scroll { .. }) {
-            return Ok(());
+        let widget = self.widget(id).ok_or(UiError::UnknownWidget(id))?;
+        if !matches!(widget.kind, WidgetKind::Scroll { .. }) {
+            return Err(UiError::WrongWidgetKind {
+                id,
+                expected: "a scroll container",
+            });
+        }
+        if !offset.is_finite() {
+            return Err(UiError::InvalidWidgetValue {
+                property: "offset_y",
+            });
         }
         let rect = widget.rect;
         let content_height = widget
@@ -266,7 +274,7 @@ impl<Action: Clone> Ui<Action> {
     }
 
     pub fn scroll_offset(&self, id: WidgetId) -> Option<f32> {
-        match &self.widgets.get(id.0)?.kind {
+        match &self.widget(id)?.kind {
             WidgetKind::Scroll { offset_y } => Some(*offset_y),
             _ => None,
         }

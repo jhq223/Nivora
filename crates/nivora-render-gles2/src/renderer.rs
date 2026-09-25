@@ -100,19 +100,24 @@ impl Default for Gles2Options {
     }
 }
 
-/// Proof that the host has made the renderer's creating GL context current.
-/// Construct a fresh target for each rendering or image operation.
+/// A scope in which the host keeps one GL context current on this thread.
+/// Renderers borrow this scope and delete their GL resources before it ends.
+#[must_use]
 pub struct Gles2Target<'a> {
     gl: &'a glow::Context,
+    _thread: std::marker::PhantomData<std::rc::Rc<()>>,
 }
 
 impl<'a> Gles2Target<'a> {
     /// # Safety
-    /// `gl` must be the renderer's creating context and remain current for the
-    /// entire call receiving this target. The host must bind a framebuffer of
-    /// at least the frame's physical dimensions before rendering.
+    /// `gl` must remain current on this thread for the entire lifetime of this
+    /// scope and every renderer borrowing it, including during unwinding.
+    /// Bind a framebuffer at least as large as each frame before rendering.
     pub unsafe fn new(gl: &'a glow::Context) -> Self {
-        Self { gl }
+        Self {
+            gl,
+            _thread: std::marker::PhantomData,
+        }
     }
 }
 
@@ -341,9 +346,10 @@ struct ImageResource {
 ///
 /// Rendering targets the framebuffer already bound by the host. It clears to
 /// black, sets viewport, blend, scissor, and vertex attribute state, and does
-/// not restore previous GL state. Call [`destroy`](Self::destroy) while the
-/// creating context is current, before destroying that context.
-pub struct Gles2Renderer {
+/// not restore previous GL state. Resources are deleted on drop, including
+/// early returns and unwinding, while the borrowed context scope is current.
+pub struct Gles2Renderer<'gl> {
+    target: &'gl Gles2Target<'gl>,
     layout: TextLayout,
     swash: SwashCache,
     atlas: GlyphAtlas,
@@ -359,56 +365,46 @@ pub struct Gles2Renderer {
     scratch: Geometry,
 }
 
-impl Gles2Renderer {
-    /// # Safety
-    /// `gl` must refer to a current OpenGL ES 2 context, and the same context
-    /// must remain current for every later method call on this renderer.
-    pub unsafe fn new(gl: &glow::Context) -> Result<Self, Gles2Error> {
-        unsafe { Self::new_with_options(gl, Gles2Options::default()) }
+impl<'gl> Gles2Renderer<'gl> {
+    /// Creates a renderer that borrows the host's current-context scope.
+    pub fn new(target: &'gl Gles2Target<'gl>) -> Result<Self, Gles2Error> {
+        Self::new_with_options(target, Gles2Options::default())
     }
 
     /// Creates a renderer with an application-selected glyph atlas budget.
-    ///
-    /// # Safety
-    /// The same current-context requirement as [`new`](Self::new) applies.
-    pub unsafe fn new_with_options(
-        gl: &glow::Context,
+    pub fn new_with_options(
+        target: &'gl Gles2Target<'gl>,
         options: Gles2Options,
     ) -> Result<Self, Gles2Error> {
-        unsafe { Self::new_with_layout(gl, TextLayout::new(), options) }
+        Self::new_with_layout(target, TextLayout::new(), options)
     }
 
     /// Uses the same application font for measurement and drawing.
-    ///
-    /// # Safety
-    /// The same current-context requirement as [`new`](Self::new) applies.
-    pub unsafe fn with_body_font(
-        gl: &glow::Context,
+    pub fn with_body_font(
+        target: &'gl Gles2Target<'gl>,
         data: Vec<u8>,
         family: impl Into<String>,
     ) -> Result<Self, Gles2Error> {
-        unsafe { Self::with_body_font_and_options(gl, data, family, Gles2Options::default()) }
+        Self::with_body_font_and_options(target, data, family, Gles2Options::default())
     }
 
     /// Combines a host-provided body font with a glyph atlas budget.
-    ///
-    /// # Safety
-    /// The same current-context requirement as [`new`](Self::new) applies.
-    pub unsafe fn with_body_font_and_options(
-        gl: &glow::Context,
+    pub fn with_body_font_and_options(
+        target: &'gl Gles2Target<'gl>,
         data: Vec<u8>,
         family: impl Into<String>,
         options: Gles2Options,
     ) -> Result<Self, Gles2Error> {
-        unsafe { Self::new_with_layout(gl, TextLayout::with_body_font(data, family), options) }
+        Self::new_with_layout(target, TextLayout::with_body_font(data, family), options)
     }
 
-    unsafe fn new_with_layout(
-        gl: &glow::Context,
+    fn new_with_layout(
+        target: &'gl Gles2Target<'gl>,
         layout: TextLayout,
         options: Gles2Options,
     ) -> Result<Self, Gles2Error> {
-        // SAFETY: guaranteed by the caller of `new` or `with_body_font`.
+        // SAFETY: the borrowed target guarantees a current context for this scope.
+        let gl = target.gl;
         let max_texture_size = unsafe { gl.get_parameter_i32(glow::MAX_TEXTURE_SIZE) };
         let atlas = GlyphAtlas::new(max_texture_size, options)?;
         let shape_program = unsafe {
@@ -470,6 +466,7 @@ impl Gles2Renderer {
             ));
         };
         Ok(Self {
+            target,
             layout,
             swash: SwashCache::new(),
             atlas,
@@ -487,11 +484,9 @@ impl Gles2Renderer {
     }
 
     /// Draws a physical-pixel [`Frame`] into the currently bound framebuffer.
-    ///
-    /// # Safety
-    /// The creating OpenGL ES 2 context must be current and the bound
-    /// framebuffer must be at least `frame.size` pixels wide and high.
-    pub unsafe fn render(&mut self, gl: &glow::Context, frame: &Frame) -> Result<(), Gles2Error> {
+    /// The bound framebuffer must be at least `frame.size` pixels wide and high.
+    pub fn render(&mut self, frame: &Frame) -> Result<(), Gles2Error> {
+        let gl = self.target.gl;
         let width = frame.size.width.ceil();
         let height = frame.size.height.ceil();
         if !width.is_finite()
@@ -513,7 +508,13 @@ impl Gles2Renderer {
         geometry.reset(frame.size);
         let result = unsafe { self.render_with_scratch(gl, frame, width, height, &mut geometry) };
         self.scratch = geometry;
+        self.atlas.trim(gl);
         result
+    }
+
+    /// Allocated GPU atlas pages, including pages needed by the latest frame.
+    pub fn glyph_atlas_pages(&self) -> usize {
+        self.atlas.page_count()
     }
 
     unsafe fn render_with_scratch(
@@ -763,10 +764,12 @@ impl Gles2Renderer {
                 buffer: TextLayout::buffer(
                     &mut fonts,
                     text,
-                    font_size,
+                    nivora_platform::TextStyle {
+                        font_size,
+                        font,
+                        align,
+                    },
                     Some(bounds.width),
-                    align,
-                    font,
                 ),
                 last_used: self.frame_index,
             }
@@ -812,15 +815,12 @@ impl Gles2Renderer {
 
     /// Uploads tightly packed RGBA8 pixels as an image asset. GLES2 NPOT rules
     /// are satisfied by clamp wrapping and no mipmaps.
-    ///
-    /// # Safety
-    /// The creating GL context must be current.
-    pub unsafe fn upload_image(
+    pub fn upload_image(
         &mut self,
-        gl: &glow::Context,
         asset: impl Into<String>,
         image: RgbaImage<'_>,
     ) -> Result<(), Gles2Error> {
+        let gl = self.target.gl;
         if image.width() > self.max_texture_size as u32
             || image.height() > self.max_texture_size as u32
         {
@@ -889,10 +889,8 @@ impl Gles2Renderer {
     }
 
     /// Removes an uploaded image asset.
-    ///
-    /// # Safety
-    /// The creating GL context must be current.
-    pub unsafe fn remove_image(&mut self, gl: &glow::Context, asset: &str) -> bool {
+    pub fn remove_image(&mut self, asset: &str) -> bool {
+        let gl = self.target.gl;
         if let Some(image) = self.images.remove(asset) {
             unsafe { gl.delete_texture(image.texture) };
             true
@@ -900,14 +898,12 @@ impl Gles2Renderer {
             false
         }
     }
+}
 
-    /// Deletes all GL objects. Call before the host destroys the GL context.
-    ///
-    /// # Safety
-    /// The creating GL context must be current, and no queued GL work may use
-    /// these resources afterward.
-    pub unsafe fn destroy(self, gl: &glow::Context) {
-        for image in self.images.into_values() {
+impl Drop for Gles2Renderer<'_> {
+    fn drop(&mut self) {
+        let gl = self.target.gl;
+        for (_, image) in self.images.drain() {
             unsafe { gl.delete_texture(image.texture) };
         }
         self.atlas.destroy(gl);
@@ -920,34 +916,39 @@ impl Gles2Renderer {
     }
 }
 
-impl TextMeasurer for Gles2Renderer {
-    fn measure_text(&self, text: &str, font_size: f32, max_width: Option<f32>) -> Size {
-        self.layout.measure_text(text, font_size, max_width)
+impl TextMeasurer for Gles2Renderer<'_> {
+    fn measure_text(
+        &self,
+        text: &str,
+        style: nivora_platform::TextStyle,
+        max_width: Option<f32>,
+    ) -> Size {
+        self.layout.measure_text(text, style, max_width)
     }
 }
 
-impl RenderBackend<Gles2Target<'_>> for Gles2Renderer {
+impl RenderBackend<()> for Gles2Renderer<'_> {
     type Error = Gles2Error;
 
-    fn render(&mut self, target: Gles2Target<'_>, frame: &Frame) -> Result<(), Self::Error> {
-        unsafe { Gles2Renderer::render(self, target.gl, frame) }
+    fn render(&mut self, _target: (), frame: &Frame) -> Result<(), Self::Error> {
+        Gles2Renderer::render(self, frame)
     }
 }
 
-impl ImageBackend<Gles2Target<'_>> for Gles2Renderer {
+impl ImageBackend<()> for Gles2Renderer<'_> {
     type Error = Gles2Error;
 
     fn upload_image(
         &mut self,
-        target: Gles2Target<'_>,
+        _target: (),
         asset: &str,
         image: RgbaImage<'_>,
     ) -> Result<(), Self::Error> {
-        unsafe { Gles2Renderer::upload_image(self, target.gl, asset, image) }
+        Gles2Renderer::upload_image(self, asset, image)
     }
 
-    fn remove_image(&mut self, target: Gles2Target<'_>, asset: &str) -> bool {
-        unsafe { Gles2Renderer::remove_image(self, target.gl, asset) }
+    fn remove_image(&mut self, _target: (), asset: &str) -> bool {
+        Gles2Renderer::remove_image(self, asset)
     }
 }
 

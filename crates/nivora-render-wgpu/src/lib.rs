@@ -5,4 +5,4 @@ mod image;
 mod renderer;
 
 pub use image::ImageUploadError;
-pub use renderer::{WgpuRenderer, WgpuTarget, WgpuUpload};
+pub use renderer::{WgpuError, WgpuRenderer, WgpuTarget, WgpuUpload};

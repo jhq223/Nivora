@@ -157,7 +157,7 @@ impl Theme {
     }
 
     /// Creates an empty page with this theme's background.
-    pub fn page<Action: Clone>(&self) -> Result<Ui<Action>, UiError> {
+    pub fn page<Action>(&self) -> Result<Ui<Action>, UiError> {
         let mut ui = Ui::new(self.colors.background)?;
         ui.set_appearance(
             ui.root(),

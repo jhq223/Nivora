@@ -1,11 +1,25 @@
 use std::cell::RefCell;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use nivora_platform::{Color, FontRole, ImageOptions, Point, Rect, Size, TextAlign, TextMeasurer};
 use taffy::geometry::Point as LayoutPoint;
 use taffy::prelude::{Dimension, FlexDirection, NodeId, Style};
 use taffy::style::Overflow;
+
+/// An opaque handle belonging to the `Ui` that created it.
+/// Rebuilding a page creates a new identity; handles cannot cross UI trees.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct WidgetId(pub usize);
+pub struct WidgetId(pub(crate) usize, pub(crate) usize);
+
+impl WidgetId {
+    pub(crate) fn root() -> Self {
+        static NEXT_TREE: AtomicUsize = AtomicUsize::new(1);
+        let tree = NEXT_TREE
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+            .expect("UI identity space exhausted");
+        Self(0, tree)
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct SliderColors {
@@ -97,6 +111,22 @@ pub enum WidgetKind<Action> {
 }
 
 impl<Action> WidgetKind<Action> {
+    pub(crate) fn validate(&self) -> Result<(), UiError> {
+        let invalid = |property| Err(UiError::InvalidWidgetValue { property });
+        match self {
+            Self::Scroll { offset_y } if !offset_y.is_finite() || *offset_y < 0.0 => {
+                invalid("offset_y")
+            }
+            Self::Slider { value, .. } | Self::Progress { value }
+                if !value.is_finite() || !(0.0..=1.0).contains(value) =>
+            {
+                invalid("value")
+            }
+            Self::Slider { step, .. } if !step.is_finite() || *step <= 0.0 => invalid("step"),
+            _ => Ok(()),
+        }
+    }
+
     pub(crate) fn text(&self) -> Option<&str> {
         match self {
             Self::Label(text) => Some(text),
@@ -412,9 +442,26 @@ impl Default for Appearance {
     }
 }
 
+impl Appearance {
+    pub fn text_style(&self) -> nivora_platform::TextStyle {
+        nivora_platform::TextStyle {
+            font_size: self.font_size,
+            font: self.font,
+            align: self.text_align,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub enum UiError {
     UnknownWidget(WidgetId),
+    WrongWidgetKind {
+        id: WidgetId,
+        expected: &'static str,
+    },
+    InvalidWidgetValue {
+        property: &'static str,
+    },
     NotContainer(WidgetId),
     NotLeaf(WidgetId),
     ScrollAlreadyHasContent(WidgetId),
@@ -423,7 +470,10 @@ pub enum UiError {
     InvalidVirtualListItem,
     TooManyDialogButtons,
     UncancelableDialogWithoutButtons,
-    SelectionIndexOutOfBounds { selected: usize, len: usize },
+    SelectionIndexOutOfBounds {
+        selected: usize,
+        len: usize,
+    },
     UncancelableSelectionWithoutOptions,
     Layout(taffy::TaffyError),
 }
@@ -432,6 +482,8 @@ impl std::fmt::Display for UiError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::UnknownWidget(id) => write!(f, "unknown widget {}", id.0),
+            Self::WrongWidgetKind { id, expected } => write!(f, "widget {id:?} must be {expected}"),
+            Self::InvalidWidgetValue { property } => write!(f, "invalid widget {property}"),
             Self::NotContainer(id) => write!(f, "widget {} is not a container", id.0),
             Self::NotLeaf(id) => write!(f, "widget {} is not a replaceable leaf", id.0),
             Self::ScrollAlreadyHasContent(id) => {
@@ -460,7 +512,14 @@ impl std::fmt::Display for UiError {
     }
 }
 
-impl std::error::Error for UiError {}
+impl std::error::Error for UiError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Layout(error) => Some(error),
+            _ => None,
+        }
+    }
+}
 
 impl From<taffy::TaffyError> for UiError {
     fn from(value: taffy::TaffyError) -> Self {
@@ -505,7 +564,7 @@ impl<Action> Widget<Action> {
         }
         let size = measurer.measure_text(
             self.kind.text().unwrap_or_default(),
-            self.appearance.font_size,
+            self.appearance.text_style(),
             width,
         );
         let mut cache = self.measurements.borrow_mut();

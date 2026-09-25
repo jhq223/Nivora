@@ -42,9 +42,9 @@ fn reaches_clip(rect: Rect, clip: Rect) -> bool {
         && rect.y + rect.height + SHADOW_MARGIN > clip.y
 }
 
-impl<Action: Clone> Ui<Action> {
+impl<Action> Ui<Action> {
     pub fn rect(&self, id: WidgetId) -> Option<Rect> {
-        self.widgets.get(id.0).map(|widget| widget.rect)
+        self.widget(id).map(|widget| widget.rect)
     }
 
     pub fn frame(&self) -> Frame {
@@ -276,10 +276,10 @@ impl<Action: Clone> Ui<Action> {
                         height: rect.height - 10.0,
                     },
                     text: label.clone(),
-                    font_size: 21.5,
+                    font_size: widget.appearance.font_size,
                     color,
-                    align: nivora_platform::TextAlign::Start,
-                    font: FontRole::Body,
+                    align: widget.appearance.text_align,
+                    font: widget.appearance.font,
                 });
             }
             WidgetKind::Choice { selected, .. } => {

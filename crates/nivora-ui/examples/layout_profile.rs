@@ -9,7 +9,12 @@ use nivora_ui::{
 struct FixedText(Cell<usize>);
 
 impl TextMeasurer for FixedText {
-    fn measure_text(&self, text: &str, _font_size: f32, _width: Option<f32>) -> Size {
+    fn measure_text(
+        &self,
+        text: &str,
+        _style: nivora_platform::TextStyle,
+        _width: Option<f32>,
+    ) -> Size {
         self.0.set(self.0.get() + 1);
         Size {
             width: text.len() as f32 * 9.0,

@@ -3,7 +3,7 @@
 use std::cell::{RefCell, RefMut};
 
 use cosmic_text::{Align, Attrs, Buffer, Family, FontSystem, Metrics, Shaping};
-use nivora_platform::{FontRole, Size, TextAlign, TextMeasurer};
+use nivora_platform::{FontRole, Size, TextAlign, TextMeasurer, TextStyle};
 
 const PROMPT_FONT: &[u8] = include_bytes!("../../../assets/fonts/promptfont-subset.ttf");
 
@@ -50,20 +50,18 @@ impl TextLayout {
     pub fn buffer(
         fonts: &mut FontSystem,
         text: &str,
-        size: f32,
+        style: TextStyle,
         width: Option<f32>,
-        align: TextAlign,
-        font: FontRole,
     ) -> Buffer {
-        let size = size.max(1.0);
+        let size = style.font_size.max(1.0);
         let mut buffer = Buffer::new(fonts, Metrics::new(size, size * 1.25));
         buffer.set_size(width.filter(|width| *width > 0.0), None);
-        let attrs = match font {
+        let attrs = match style.font {
             FontRole::Body => Attrs::new(),
             FontRole::PromptIcon => Attrs::new().family(Family::Name("Nivora Prompt Icons")),
         };
         buffer.set_text(text, &attrs, Shaping::Advanced, None);
-        let align = match align {
+        let align = match style.align {
             TextAlign::Start => None,
             TextAlign::Center => Some(Align::Center),
             TextAlign::End => Some(Align::End),
@@ -77,19 +75,12 @@ impl TextLayout {
 }
 
 impl TextMeasurer for TextLayout {
-    fn measure_text(&self, text: &str, font_size: f32, max_width: Option<f32>) -> Size {
+    fn measure_text(&self, text: &str, style: TextStyle, max_width: Option<f32>) -> Size {
         if text.is_empty() {
             return Size::default();
         }
         let mut fonts = self.font_system_mut();
-        let buffer = Self::buffer(
-            &mut fonts,
-            text,
-            font_size,
-            max_width,
-            TextAlign::Start,
-            FontRole::Body,
-        );
+        let buffer = Self::buffer(&mut fonts, text, style, max_width);
         let mut width = 0.0_f32;
         let mut lines = 0;
         for run in buffer.layout_runs() {
@@ -98,7 +89,7 @@ impl TextMeasurer for TextLayout {
         }
         Size {
             width: width.ceil() + 2.0,
-            height: lines as f32 * font_size.max(1.0) * 1.25,
+            height: lines as f32 * style.font_size.max(1.0) * 1.25,
         }
     }
 }

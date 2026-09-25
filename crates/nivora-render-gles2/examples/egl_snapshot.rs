@@ -145,11 +145,12 @@ fn snapshot(
     width: u32,
     height: u32,
 ) -> Result<(), Box<dyn Error>> {
+    let target = unsafe { Gles2Target::new(gl) };
     let mut renderer = if let Ok(path) = env::var("NIVORA_FONT") {
         let family = env::var("NIVORA_FONT_FAMILY").unwrap_or_else(|_| "Nivora Body".into());
-        unsafe { Gles2Renderer::with_body_font(gl, fs::read(path)?, family)? }
+        Gles2Renderer::with_body_font(&target, fs::read(path)?, family)?
     } else {
-        unsafe { Gles2Renderer::new(gl)? }
+        Gles2Renderer::new(&target)?
     };
     let mut pixels = Vec::with_capacity(32 * 32 * 4);
     for y in 0..32 {
@@ -163,7 +164,7 @@ fn snapshot(
     }
     ImageBackend::upload_image(
         &mut renderer,
-        unsafe { Gles2Target::new(gl) },
+        (),
         "checker",
         RgbaImage::new(32, 32, &pixels)?,
     )?;
@@ -211,7 +212,7 @@ fn snapshot(
     });
     ui.layout(viewport.logical_size(), &renderer)?;
     let frame = viewport.frame(ui.frame());
-    RenderBackend::render(&mut renderer, unsafe { Gles2Target::new(gl) }, &frame)?;
+    RenderBackend::render(&mut renderer, (), &frame)?;
     let mut rgba = vec![0; width as usize * height as usize * 4];
     unsafe {
         gl.read_pixels(
@@ -229,7 +230,7 @@ fn snapshot(
         return Err(format!("GL error after readback: 0x{error:x}").into());
     }
     write_bmp(output, width, height, &rgba)?;
-    unsafe { renderer.destroy(gl) };
+    drop(renderer);
     Ok(())
 }
 
@@ -260,21 +261,116 @@ mod tests {
     use nivora_platform::{Color, DrawCommand, FontRole, Frame, ImageOptions, Rect, TextAlign};
 
     #[test]
-    fn egl_recycles_glyph_pages_and_replaces_image_assets() -> Result<(), Box<dyn Error>> {
-        if env::var_os("NIVORA_EGL_LIBRARY").is_none() {
-            eprintln!("Set NIVORA_EGL_LIBRARY to run GLES2 resource readback");
-            return Ok(());
-        }
-        with_egl_context(128, 64, |gl| {
-            let mut renderer = unsafe {
-                Gles2Renderer::new_with_options(
-                    gl,
-                    nivora_render_gles2::Gles2Options {
-                        glyph_page_size: 64,
-                        cached_glyph_pages: 1,
+    #[ignore = "requires NIVORA_EGL_LIBRARY and an EGL/GLES2 implementation"]
+    fn egl_drop_releases_resources_on_error_and_unwind() -> Result<(), Box<dyn Error>> {
+        with_egl_context(64, 64, |gl| {
+            use std::{cell::Cell, num::NonZeroU32};
+            let texture = Cell::new(None);
+            let target = unsafe { Gles2Target::new(gl) };
+            let failing = || -> Result<(), Box<dyn Error>> {
+                let mut renderer = Gles2Renderer::new(&target)?;
+                renderer.upload_image("tile", RgbaImage::new(1, 1, &[255; 4])?)?;
+                texture.set(NonZeroU32::new(unsafe {
+                    gl.get_parameter_i32(glow::TEXTURE_BINDING_2D)
+                } as u32));
+                renderer.render(&Frame {
+                    size: Size {
+                        width: f32::NAN,
+                        height: 64.0,
                     },
-                )?
+                    commands: vec![],
+                })?;
+                Ok(())
             };
+            assert!(failing().is_err());
+            assert!(!unsafe { gl.is_texture(glow::NativeTexture(texture.get().unwrap())) });
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let mut renderer = Gles2Renderer::new(&target).unwrap();
+                renderer
+                    .upload_image("tile", RgbaImage::new(1, 1, &[255; 4]).unwrap())
+                    .unwrap();
+                texture.set(NonZeroU32::new(unsafe {
+                    gl.get_parameter_i32(glow::TEXTURE_BINDING_2D)
+                } as u32));
+                panic!("exercise renderer cleanup during unwinding");
+            }));
+            assert!(result.is_err());
+            assert!(!unsafe { gl.is_texture(glow::NativeTexture(texture.get().unwrap())) });
+            assert_eq!(unsafe { gl.get_error() }, glow::NO_ERROR);
+            Ok(())
+        })
+    }
+
+    #[test]
+    #[ignore = "requires NIVORA_EGL_LIBRARY and an EGL/GLES2 implementation"]
+    fn egl_atlas_returns_to_budget_after_a_large_frame() -> Result<(), Box<dyn Error>> {
+        with_egl_context(512, 128, |gl| {
+            let target = unsafe { Gles2Target::new(gl) };
+            let mut renderer = Gles2Renderer::new_with_options(
+                &target,
+                nivora_render_gles2::Gles2Options {
+                    glyph_page_size: 64,
+                    cached_glyph_pages: 1,
+                },
+            )?;
+            let frame = |text: &str| Frame {
+                size: Size {
+                    width: 512.0,
+                    height: 128.0,
+                },
+                commands: vec![DrawCommand::Text {
+                    bounds: Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: 512.0,
+                        height: 128.0,
+                    },
+                    text: text.into(),
+                    font_size: 26.0,
+                    color: Color::WHITE,
+                    align: TextAlign::Start,
+                    font: FontRole::Body,
+                }],
+            };
+            renderer.render(&frame(
+                "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789",
+            ))?;
+            assert!(renderer.glyph_atlas_pages() > 1);
+            for text in ["Z", "A", "9", "Z"] {
+                renderer.render(&frame(text))?;
+                assert_eq!(renderer.glyph_atlas_pages(), 1);
+                let mut pixels = vec![0; 512 * 128 * 4];
+                unsafe {
+                    gl.read_pixels(
+                        0,
+                        0,
+                        512,
+                        128,
+                        glow::RGBA,
+                        glow::UNSIGNED_BYTE,
+                        glow::PixelPackData::Slice(Some(&mut pixels)),
+                    )
+                };
+                assert!(pixels.chunks_exact(4).any(|pixel| pixel[0] > 128));
+            }
+            drop(renderer);
+            assert_eq!(unsafe { gl.get_error() }, glow::NO_ERROR);
+            Ok(())
+        })
+    }
+
+    #[test]
+    #[ignore = "requires NIVORA_EGL_LIBRARY and an EGL/GLES2 implementation"]
+    fn egl_recycles_glyph_pages_and_replaces_image_assets() -> Result<(), Box<dyn Error>> {
+        with_egl_context(128, 64, |gl| {
+            let target = unsafe { Gles2Target::new(gl) };
+            let mut renderer = Gles2Renderer::new_with_options(
+                &target,
+                nivora_render_gles2::Gles2Options {
+                    glyph_page_size: 64,
+                    cached_glyph_pages: 1,
+                },
+            )?;
             let mut first = None;
             for (index, text) in ["ABCDEFGH", "ijklmnop", "QRSTUVWX", "01234567", "ABCDEFGH"]
                 .iter()
@@ -287,7 +383,7 @@ mod tests {
                 };
                 ImageBackend::upload_image(
                     &mut renderer,
-                    unsafe { Gles2Target::new(gl) },
+                    (),
                     "tile",
                     RgbaImage::new(1, 1, &color)?,
                 )?;
@@ -331,7 +427,7 @@ mod tests {
                         },
                     ],
                 };
-                RenderBackend::render(&mut renderer, unsafe { Gles2Target::new(gl) }, &frame)?;
+                RenderBackend::render(&mut renderer, (), &frame)?;
                 let mut pixels = vec![0; 128 * 64 * 4];
                 unsafe {
                     gl.read_pixels(
@@ -377,7 +473,7 @@ mod tests {
                         },
                     }],
                 };
-                RenderBackend::render(&mut renderer, unsafe { Gles2Target::new(gl) }, &frame)?;
+                RenderBackend::render(&mut renderer, (), &frame)?;
                 let mut pixel = [0; 4];
                 unsafe {
                     gl.read_pixels(
@@ -393,39 +489,22 @@ mod tests {
                 assert!((i16::from(pixel[0]) - i16::from(opacity)).abs() <= 1);
                 assert_eq!(&pixel[1..4], &[0, 0, 255]);
             }
-            assert!(ImageBackend::remove_image(
-                &mut renderer,
-                unsafe { Gles2Target::new(gl) },
-                "tile"
-            ));
-            assert!(!ImageBackend::remove_image(
-                &mut renderer,
-                unsafe { Gles2Target::new(gl) },
-                "tile"
-            ));
-            unsafe {
-                renderer.destroy(gl);
-            }
+            assert!(ImageBackend::remove_image(&mut renderer, (), "tile"));
+            assert!(!ImageBackend::remove_image(&mut renderer, (), "tile"));
+            drop(renderer);
             assert_eq!(unsafe { gl.get_error() }, glow::NO_ERROR);
             Ok(())
         })
     }
 
     #[test]
+    #[ignore = "requires NIVORA_EGL_LIBRARY and an EGL/GLES2 implementation"]
     fn egl_readback_checks_order_alpha_clip_shapes_and_text() -> Result<(), Box<dyn Error>> {
-        if env::var_os("NIVORA_EGL_LIBRARY").is_none() {
-            eprintln!("Set NIVORA_EGL_LIBRARY to run the GLES2 readback test");
-            return Ok(());
-        }
         with_egl_context(64, 64, |gl| {
-            let mut renderer = unsafe { Gles2Renderer::new(gl)? };
+            let target = unsafe { Gles2Target::new(gl) };
+            let mut renderer = Gles2Renderer::new(&target)?;
             let red = [255, 0, 0, 255].repeat(4);
-            ImageBackend::upload_image(
-                &mut renderer,
-                unsafe { Gles2Target::new(gl) },
-                "red",
-                RgbaImage::new(2, 2, &red)?,
-            )?;
+            ImageBackend::upload_image(&mut renderer, (), "red", RgbaImage::new(2, 2, &red)?)?;
             let full = Rect {
                 x: 0.0,
                 y: 0.0,
@@ -497,7 +576,7 @@ mod tests {
             unsafe {
                 gl.color_mask(false, false, false, false);
             }
-            RenderBackend::render(&mut renderer, unsafe { Gles2Target::new(gl) }, &frame)?;
+            RenderBackend::render(&mut renderer, (), &frame)?;
             let mut rgba = vec![0; 64 * 64 * 4];
             unsafe {
                 gl.read_pixels(
@@ -511,7 +590,7 @@ mod tests {
                 )
             };
             let error = unsafe { gl.get_error() };
-            unsafe { renderer.destroy(gl) };
+            drop(renderer);
             assert_eq!(error, glow::NO_ERROR);
             let pixel = |x: usize, y: usize| -> &[u8] { &rgba[((63 - y) * 64 + x) * 4..][..4] };
             assert_eq!(pixel(8, 20), &[255, 0, 0, 255]);

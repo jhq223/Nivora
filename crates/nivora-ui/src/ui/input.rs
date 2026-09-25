@@ -1,9 +1,26 @@
 use super::*;
 use nivora_platform::{InputEvent, Key};
 
-impl<Action: Clone> Ui<Action> {
+impl<Action> Ui<Action> {
+    pub(crate) fn handle_with_source(&mut self, event: InputEvent) -> Option<(WidgetId, Action)>
+    where
+        Action: Clone,
+    {
+        let source = match event {
+            InputEvent::KeyDown(_) => self.focused,
+            InputEvent::PointerDown(point) => self.hit_test(self.root, point),
+            InputEvent::PointerUp(_) | InputEvent::PointerMove(_) => self.pressed,
+            _ => None,
+        };
+        let action = self.handle(event)?;
+        source.map(|source| (source, action))
+    }
+
     /// Returns an action when a control is activated or its value changes.
-    pub fn handle(&mut self, event: InputEvent) -> Option<Action> {
+    pub fn handle(&mut self, event: InputEvent) -> Option<Action>
+    where
+        Action: Clone,
+    {
         if matches!(event, InputEvent::KeyDown(_)) {
             self.hovered = None;
         }
@@ -190,7 +207,7 @@ impl<Action: Clone> Ui<Action> {
         let from = self.widgets[current.0].rect.center();
         let mut best: Option<(WidgetId, f32)> = None;
         for (index, widget) in self.widgets.iter().enumerate() {
-            if index == current.0 || !self.is_focus_candidate(WidgetId(index)) {
+            if index == current.0 || !self.is_focus_candidate(WidgetId(index, self.root.1)) {
                 continue;
             }
             let to = widget.rect.center();
@@ -206,7 +223,7 @@ impl<Action: Clone> Ui<Action> {
             }
             let score = primary * primary + 4.0 * secondary * secondary;
             if best.is_none_or(|(_, best_score)| score < best_score) {
-                best = Some((WidgetId(index), score));
+                best = Some((WidgetId(index, self.root.1), score));
             }
         }
         if let Some((id, _)) = best {
