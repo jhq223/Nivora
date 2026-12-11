@@ -1,0 +1,34 @@
+uniform float4 u_clip;
+float4 main(float4 v_color : TEXCOORD0,
+            float2 v_local : TEXCOORD1,
+            float2 v_size : TEXCOORD2,
+            float v_radius : TEXCOORD3,
+            float v_stroke : TEXCOORD4,
+            float4 pixel : WPOS) : COLOR {
+    if (any(pixel.xy < u_clip.xy) || any(pixel.xy >= u_clip.zw)) discard;
+    if (v_radius < 0.0) {
+        float corner = -v_radius - 1.0;
+        float2 half_size = v_size * 0.5;
+        float2 q = abs(v_local - half_size) - (half_size - float2(corner));
+        float edge_distance = length(max(q, float2(0.0))) + min(max(q.x, q.y), 0.0) - corner;
+        float fade = clamp(1.0 - max(edge_distance, 0.0) / v_stroke, 0.0, 1.0);
+        float exterior = clamp(edge_distance + 0.5, 0.0, 1.0);
+        return float4(v_color.rgb, v_color.a * fade * exterior);
+    } else if (v_stroke < 0.0) {
+        float coverage = clamp(-v_stroke * 0.5 + 0.5 - abs(v_local.y), 0.0, 1.0);
+        return float4(v_color.rgb, v_color.a * coverage);
+    } else if (v_radius <= 0.0 && v_stroke <= 0.0) {
+        return v_color;
+    } else {
+        float2 half_size = v_size * 0.5;
+        float2 q = abs(v_local - half_size) - (half_size - float2(v_radius));
+        float edge_distance = length(max(q, float2(0.0))) + min(max(q.x, q.y), 0.0) - v_radius;
+        float outer = clamp(0.5 - edge_distance, 0.0, 1.0);
+        float coverage = outer;
+        if (v_stroke > 0.0) {
+            float inner = clamp(0.5 - edge_distance - v_stroke, 0.0, 1.0);
+            coverage = outer - inner;
+        }
+        return float4(v_color.rgb, v_color.a * coverage);
+    }
+}

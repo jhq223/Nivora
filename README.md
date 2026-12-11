@@ -2,7 +2,7 @@
 
 [简体中文](README.zh-CN.md) · [API guide](docs/api.md)
 
-Nivora is a Rust UI library for gamepad, touch, and mouse input. It builds a widget tree and renders its display list through wgpu or OpenGL ES 2.
+Nivora is a Rust UI library for gamepad, touch, and mouse input. It builds a widget tree and renders its display list through wgpu or Vita GXM.
 
 ![Content library in the desktop example](docs/images/showcase-controls.png)
 
@@ -21,11 +21,7 @@ Nivora is a Rust UI library for gamepad, touch, and mouse input. It builds a wid
 - A page stack with transitions, anchored dropdowns, dialogs with up to three actions, and notifications on either side.
 - Light and dark palettes that applications can customize; controller prompts for Switch, Xbox, and PlayStation layouts.
 - Optional built-in and application localization catalogs, and CPU text layout shared across graphics backends.
-- wgpu and OpenGL ES 2 renderers for shapes, text, clipping, and uploaded RGBA images.
-
-The GLES2 renderer uses the host's current GL context and bound framebuffer.
-
-![OpenGL ES 2 offscreen example](docs/images/showcase-gles2.png)
+- wgpu and Vita GXM renderers for shapes, text, clipping, and uploaded RGBA images.
 
 ## Run the examples
 
@@ -44,14 +40,6 @@ cargo run -p nivora-render-wgpu --example snapshot -- dropdown target/dropdown.b
 ~~~
 
 Scenes include `home`, `settings`, `dropdown`, `dialog-custom`, `virtual-list`, and `start`; see [snapshot.rs](crates/nivora-render-wgpu/examples/snapshot.rs). Output path and dimensions are optional.
-
-The EGL example exercises the GLES2 renderer offscreen:
-
-~~~sh
-cargo run -p nivora-render-gles2 --example egl_snapshot -- target/gles2-snapshot.bmp
-~~~
-
-Set `NIVORA_EGL_LIBRARY` if EGL is outside the system search path. On Windows, its companion `libGLESv2.dll` must also be discoverable. Width and height after the output path are optional. EGL-dependent tests are ignored by default; with EGL available, run `cargo test -p nivora-render-gles2 --example egl_snapshot -- --ignored` for pixel readback, cache, and resource cleanup checks. Set `NIVORA_REQUIRE_ES2=1` to require an ES 2 context.
 
 | Environment variable | Use |
 | --- | --- |
@@ -105,13 +93,17 @@ Declarative pages are part of the regular Rust API. The `i18n`, `text-input`, an
 | `nivora-ui` | Widgets, Taffy layout, focus, state, navigation, themes, dialogs, and localization. |
 | `nivora-text` | CPU text shaping and measurement, including the bundled prompt glyph subset. |
 | `nivora-render-wgpu` | wgpu display-list renderer and maintained desktop/snapshot examples. |
-| `nivora-render-gles2` | OpenGL ES 2 display-list renderer with glyph atlases and image textures. |
+| `nivora-render-gxm` | Native Vita GXM renderer using the host’s `vita-native` context. |
+
+## PlayStation Vita
+
+Use `nivora-render-gxm` with a Vita target and a host-owned [vita-native](https://github.com/jhq223/vita-native) graphics context. Create the renderer with `GxmRenderer::new(&context, font_bytes)`, use it as the text measurer, and pass the UI frame to `renderer.render(Target::Screen, &frame)`. Call `context.present()` after drawing the screen. Pass a native framebuffer target for offscreen drawing.
+
+The library embeds the precompiled GXP shaders. Their Cg sources are in `crates/nivora-render-gxm/shaders`.
 
 ## Limits
 
 The host supplies the window, device input, image decoding, and body font. Images require an explicit layout size; virtual lists use application-supplied heights and leaf rows. Automatic row measurement, subtree recycling, virtual grids, multiline editing, tables, trees, and a platform accessibility bridge are not implemented. IME includes a portable protocol and optional winit adapter; Vita input methods still require platform integration and hardware validation.
-
-GLES2 readback tests pass in a strict OpenGL ES 2.0 context with Android SDK ANGLE. `NIVORA_REQUIRE_ES2=1` rejects newer contexts. Vita hardware has not been tested.
 
 ## License and assets
 

@@ -1,0 +1,19 @@
+void main(float2 a_position : POSITION,
+          float4 a_color : TEXCOORD0,
+          float2 a_local : TEXCOORD1,
+          float2 a_size : TEXCOORD2,
+          float a_radius : TEXCOORD3,
+          float a_stroke : TEXCOORD4,
+          out float4 position : POSITION,
+          out float4 v_color : TEXCOORD0,
+          out float2 v_local : TEXCOORD1,
+          out float2 v_size : TEXCOORD2,
+          out float v_radius : TEXCOORD3,
+          out float v_stroke : TEXCOORD4) {
+    position = float4(a_position, 0.0, 1.0);
+    v_color = a_color;
+    v_local = a_local;
+    v_size = a_size;
+    v_radius = a_radius;
+    v_stroke = a_stroke;
+}

@@ -16,7 +16,7 @@ cargo doc --workspace --no-deps
 | `nivora-platform` | 几何与输入类型、显示列表、视口映射和后端 trait。 |
 | `nivora-text` | 与图形 API 无关的 CPU 文本排版与测量。 |
 | `nivora-render-wgpu` | 可直接使用的 wgpu 渲染器和图片上传实现。 |
-| `nivora-render-gles2` | 使用宿主持有的 OpenGL ES 2 上下文和帧缓冲进行渲染。 |
+| `nivora-render-gxm` | 使用宿主持有的 Vita GXM 上下文进行渲染。 |
 
 窗口、GPU 设备、事件循环、实体手柄和外部资源由宿主应用管理。
 
@@ -277,53 +277,31 @@ ImageBackend::upload_image(
 
 `ImageOptions` 控制缩放、对齐、采样和透明度（`0..=255`，默认 `255`）。只设置部分字段时使用 `..Default::default()`。图片控件需要显式布局尺寸；未注册的资源显示占位图形。
 
-`nivora-platform::Frame` 是有序的 `DrawCommand` 列表，包含裁剪、填充、描边、焦点边框、阴影、文字和图片。自定义后端实现 `TextMeasurer` 与 `RenderBackend<Target>`；如需图片，还要实现 `ImageBackend<Context>`。`TextMeasurer::measure_text(text, style, max_width)` 接收 `TextStyle`，其中包含字号、`FontRole` 和对齐方式。测量与绘制须使用相同字体和排版规则。`nivora-text::TextLayout::buffer` 使用同一 `TextStyle` 创建排版结果，默认后端复用这套排版和显示列表；可选的 ab_glyph 后端提供相互匹配的文字测量与光栅化。
+`nivora-platform::Frame` 是有序的 `DrawCommand` 列表，包含裁剪、填充、描边、焦点边框、阴影、文字和图片。自定义后端实现 `TextMeasurer` 与 `RenderBackend<Target>`；如需图片，还要实现 `ImageBackend<Context>`。`TextMeasurer::measure_text(text, style, max_width)` 接收 `TextStyle`，其中包含字号、`FontRole` 和对齐方式。测量与绘制须使用相同字体和排版规则。`nivora-text::TextLayout::buffer` 使用同一 `TextStyle` 生成 wgpu 所用的排版结果。GXM 使用同一份显示列表，由 `nivora-text::AbGlyphText` 测量和光栅化文字。
 
-使用 GLES2 时，宿主先创建 `glow::Context`，设为当前上下文，绑定目标帧缓冲，并负责交换缓冲。创建一个当前上下文作用域，渲染器借用这个作用域：
+### Vita GXM
+
+使用由宿主创建的 `vita-native` 图形上下文，配置线性色面。确保目标至少和界面帧一样大。
 
 ~~~rust,ignore
 use nivora_platform::RgbaImage;
-use nivora_render_gles2::{Gles2Renderer, Gles2Target};
+use nivora_render_gxm::GxmRenderer;
+use vita_native::graphics::Target;
 
-// 安全约定：直到 target 及其渲染器离开作用域，上下文始终在本线程保持当前状态。
-let target = unsafe { Gles2Target::new(&gl) };
-let mut renderer = Gles2Renderer::with_body_font(&target, font_bytes, "My UI Font")?;
-let image = RgbaImage::new(width, height, &rgba_pixels)?;
-renderer.upload_image("cover", image)?;
-
+let mut renderer = GxmRenderer::new(&context, font_bytes)?;
+renderer.upload_image("cover", RgbaImage::new(width, height, &rgba_pixels)?)?;
 navigator.layout(viewport.logical_size(), &renderer)?;
 let frame = viewport.frame(navigator.frame());
-renderer.render(&frame)?;
-
-// 离开作用域会自动释放 GL 资源，? 提前返回和 panic 展开也适用。
-// 如需提前释放，可调用 drop(renderer)。
+renderer.render(Target::Screen, &frame)?;
+context.present()?;
 ~~~
 
-后端将当前帧缓冲清为黑色，并修改视口、混合、裁剪、纹理、缓冲和顶点属性状态，不会恢复旧状态。帧缓冲尺寸至少应为 `frame.size`。图片上传使用 RGBA8；文字光栅化到可复用的字形图集。通过 `Gles2Options` 可按设备显存设置图集页尺寸和缓存页数，默认页尺寸为 1024×1024 RGBA8，缓存目标为四页；单帧需要更多字形时可临时超过这一数量，后续帧不再使用的多余页面会被释放。`glyph_atlas_pages()` 返回当前分配页数。着色器使用 GLSL ES 1.00，无需 ES3 功能。
-
-渲染器不能比借用的 `Gles2Target` 活得更久，也不能跨线程移动。宿主应在这两个对象离开作用域后解除绑定或销毁上下文。使用通用后端 trait 时，GLES2 的目标参数为 `()`，即 `RenderBackend::render(&mut renderer, (), &frame)` 和 `ImageBackend::upload_image(&mut renderer, (), "cover", image)`。
-
-### 使用 ab_glyph 和显式字体
-
-没有系统字体服务或 mmap 的设备可选择此后端：
-
-~~~toml
-nivora-render-gles2 = { version = "0.1", default-features = false, features = ["ab-glyph"] }
-~~~
-
-~~~rust,ignore
-let target = unsafe { Gles2Target::new(&gl) };
-let mut renderer = Gles2Renderer::with_ab_glyph_font(&target, font_bytes)?;
-~~~
-
-`with_ab_glyph_font_and_options` 还可传入 `Gles2Options`。无效字体返回 `Gles2Error::Font`。后端使用调用者提供的正文字体及库内置的手柄提示字体；测量与绘制共用字距、Unicode 换行机会、按字素边界处理的超长内容换行、基线和对齐规则。支持拉丁字母、中日韩等从左到右的轮廓文字。复杂文字整形、双向排版、彩色 emoji 和自动系统字体回退仍需默认的 `cosmic` 后端。
-
-显式 ab_glyph 构造函数在两种 feature 同时开启时也选择 ab_glyph。只开启 `ab-glyph` 时，`with_body_font` 同样使用它，并忽略字体家族名称；不提供字体的 `new` / `new_with_options` 返回字体错误。应在渲染器依赖链上关闭默认 feature，避免引入 cosmic-text、fontdb 和 memmap2。`nivora-text` 的 `ab-glyph` feature 也可单独使用，导出 `AbGlyphText`。现有 wgpu 渲染仍使用 `TextLayout` 和 cosmic-text。
+离屏绘制使用 `Target::Framebuffer`。局部清屏到未按硬件边界对齐的区域时，宿主的清屏着色器需要提供裁剪 uniform。字形使用显式正文字体和内置手柄提示字体，并复用字形图集。
 
 宿主在 `handle` 之外派发快捷操作前，可检查 `Navigator::is_modal_active()` 和 `accepts_input()`，避免快捷键或虚拟列表导航穿过模态窗口及其退出动画。
 
 ## 错误与示例
 
-控件构建和布局返回 `UiError`；布局错误通过 `Error::source` 保留底层原因。`RgbaImage::new` 返回 `ImageDataError`；wgpu 图片上传返回 `ImageUploadError`，渲染返回 `WgpuError`，可区分文字准备与绘制失败并读取错误链；GLES2 资源、着色器和上传失败返回 `Gles2Error`。
+控件构建和布局返回 `UiError`；布局错误通过 `Error::source` 保留底层原因。`RgbaImage::new` 返回 `ImageDataError`；wgpu 图片上传返回 `ImageUploadError`，渲染返回 `WgpuError`，可区分文字准备与绘制失败并读取错误链；GXM 错误通过 `GxmError` 返回。
 
 完整宿主示例见 [desktop.rs](../crates/nivora-render-wgpu/examples/desktop.rs)，离屏渲染见 [snapshot.rs](../crates/nivora-render-wgpu/examples/snapshot.rs)。

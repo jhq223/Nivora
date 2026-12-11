@@ -16,7 +16,7 @@ cargo doc --workspace --no-deps
 | `nivora-platform` | Input and geometry types, display lists, viewport conversion, and backend traits. |
 | `nivora-text` | CPU text measurement and shaping for a renderer. |
 | `nivora-render-wgpu` | A ready-made wgpu renderer and image upload implementation. |
-| `nivora-render-gles2` | A renderer for a host-owned OpenGL ES 2 context and framebuffer. |
+| `nivora-render-gxm` | A renderer for a host-owned Vita GXM context. |
 
 The host owns the window, graphics device, event loop, input devices, and external assets.
 
@@ -277,53 +277,31 @@ ImageBackend::upload_image(
 
 `ImageOptions` controls scaling, alignment, sampling, and opacity (`0..=255`, default `255`). Use `..Default::default()` when setting individual fields. Image widgets require an explicit layout size. An unregistered asset renders as a placeholder.
 
-`nivora-platform` defines an ordered `Frame` of `DrawCommand` values: clipping, fills, strokes, focus rings, shadows, text, and images. A custom backend implements `TextMeasurer` and `RenderBackend<Target>`; image support uses `ImageBackend<Context>`. `TextMeasurer::measure_text(text, style, max_width)` receives a `TextStyle` with the font size, `FontRole`, and alignment. Measurement and drawing must use matching fonts and shaping rules. `nivora-text::TextLayout::buffer` uses the same `TextStyle` for CPU shaping without a wgpu dependency. The default renderers use this layout and consume the same display list. The optional ab_glyph backend supplies its own matching measurement and rasterization.
+`nivora-platform` defines an ordered `Frame` of `DrawCommand` values: clipping, fills, strokes, focus rings, shadows, text, and images. A custom backend implements `TextMeasurer` and `RenderBackend<Target>`; image support uses `ImageBackend<Context>`. `TextMeasurer::measure_text(text, style, max_width)` receives a `TextStyle` with the font size, `FontRole`, and alignment. Measurement and drawing must use matching fonts and shaping rules. `nivora-text::TextLayout::buffer` uses the same `TextStyle` for CPU shaping without a wgpu dependency. The wgpu renderer uses this layout. The GXM renderer uses the same display list with `nivora-text::AbGlyphText` for measurement and rasterization.
 
-For GLES2, create a `glow::Context` from the host's current context. The host also binds the destination framebuffer and swaps buffers. Create a current-context scope that the renderer borrows:
+### Vita GXM
+
+Create a `vita-native` context with linear color surfaces. The target must be at least as large as the UI frame.
 
 ~~~rust,ignore
 use nivora_platform::RgbaImage;
-use nivora_render_gles2::{Gles2Renderer, Gles2Target};
+use nivora_render_gxm::GxmRenderer;
+use vita_native::graphics::Target;
 
-// SAFETY: keep this context current on this thread until the scope ends.
-let target = unsafe { Gles2Target::new(&gl) };
-let mut renderer = Gles2Renderer::with_body_font(&target, font_bytes, "My UI Font")?;
-let image = RgbaImage::new(width, height, &rgba_pixels)?;
-renderer.upload_image("cover", image)?;
-
+let mut renderer = GxmRenderer::new(&context, font_bytes)?;
+renderer.upload_image("cover", RgbaImage::new(width, height, &rgba_pixels)?)?;
 navigator.layout(viewport.logical_size(), &renderer)?;
 let frame = viewport.frame(navigator.frame());
-renderer.render(&frame)?;
-
-// Leaving the scope releases GL resources, including on `?` or panic unwind.
-// Use drop(renderer) if resources should be released earlier.
+renderer.render(Target::Screen, &frame)?;
+context.present()?;
 ~~~
 
-The renderer clears the currently bound framebuffer to black and changes viewport, blend, scissor, texture, buffer, and vertex attribute state without restoring it. Use a framebuffer at least as large as `frame.size`. Image uploads use RGBA8 pixels; glyphs are rasterized into reusable atlas pages. `Gles2Options` can set page size and retained page count for a device's VRAM budget; the defaults are 1024×1024 RGBA8 pages with a four-page cache target. A frame needing more pages may temporarily exceed that target; subsequent frames release surplus pages they no longer use. `glyph_atlas_pages()` reports the current allocation. The GLES2 shaders use GLSL ES 1.00 and do not require ES3 features.
-
-The renderer cannot outlive its borrowed `Gles2Target` or move across threads. Unbind or destroy the host context only after both objects leave scope. When using the generic backend traits, the GLES2 target argument is `()`: `RenderBackend::render(&mut renderer, (), &frame)` and `ImageBackend::upload_image(&mut renderer, (), "cover", image)`.
-
-### Explicit-font ab_glyph backend
-
-For devices without a system font service or mmap, enable the optional backend:
-
-~~~toml
-nivora-render-gles2 = { version = "0.1", default-features = false, features = ["ab-glyph"] }
-~~~
-
-~~~rust,ignore
-let target = unsafe { Gles2Target::new(&gl) };
-let mut renderer = Gles2Renderer::with_ab_glyph_font(&target, font_bytes)?;
-~~~
-
-`with_ab_glyph_font_and_options` additionally accepts `Gles2Options`. Invalid body fonts return `Gles2Error::Font`. The backend uses supplied body-font bytes and bundled controller prompt glyphs; measurement and drawing share kerning, Unicode line breaks, grapheme-safe emergency wrapping, baseline metrics and alignment. It supports left-to-right outline text, including Latin and CJK. Complex-script shaping, bidirectional reordering, color emoji and automatic system-font fallback require the default `cosmic` backend.
-
-The explicit ab_glyph constructor selects that backend even if both features are enabled. With only `ab-glyph`, `with_body_font` also uses ab_glyph and ignores the family argument; `new` and `new_with_options` return a font error because an explicit body font is required. Disable default features throughout the renderer dependency path to avoid bringing in cosmic-text, fontdb and memmap2. `nivora-text` independently exports `AbGlyphText` under its `ab-glyph` feature. Existing wgpu rendering continues to use `TextLayout` and cosmic-text.
+Use `Target::Framebuffer` for offscreen drawing. A partial clear at a boundary that is unaligned for GXM needs a clip uniform in the host's clear program. Glyphs use an atlas, the supplied body font, and the bundled controller prompt font.
 
 Host shortcuts can check `Navigator::is_modal_active()` and `accepts_input()` before dispatching actions outside `handle`. This also prevents virtual-list navigation from bypassing a modal's exit animation.
 
 ## Errors and examples
 
-Construction and layout return `UiError`; layout errors preserve their cause through `Error::source`. `RgbaImage::new` returns `ImageDataError`; wgpu uploads return `ImageUploadError`. wgpu rendering returns `WgpuError`, distinguishing text preparation and drawing failures while preserving their error chain. GLES2 resource, shader, and upload failures return `Gles2Error`.
+Construction and layout return `UiError`; layout errors preserve their cause through `Error::source`. `RgbaImage::new` returns `ImageDataError`; wgpu uploads return `ImageUploadError`. wgpu rendering returns `WgpuError`, distinguishing text preparation and drawing failures while preserving their error chain. GXM failures return `GxmError`.
 
 For working host code, read [desktop.rs](../crates/nivora-render-wgpu/examples/desktop.rs) and [snapshot.rs](../crates/nivora-render-wgpu/examples/snapshot.rs).

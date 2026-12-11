@@ -13,12 +13,12 @@ fn color_components(color: Color) -> [f32; 4] {
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub(crate) struct Vertex {
-    position: [f32; 2],
-    color: [f32; 4],
-    local: [f32; 2],
-    size: [f32; 2],
-    radius: f32,
-    stroke: f32,
+    pub position: [f32; 2],
+    pub color: [f32; 4],
+    pub local: [f32; 2],
+    pub size: [f32; 2],
+    pub radius: f32,
+    pub stroke: f32,
 }
 
 pub(crate) fn append_shape(
@@ -334,64 +334,3 @@ pub(crate) fn append_box_shadow(
 
 // Nivora colors are encoded as sRGB. Ordinary ES 2 surfaces are generally
 // unorm targets, so shaders use the encoded values directly.
-pub(crate) const SHAPE_VERTEX_SHADER: &str = r#"
-attribute vec2 a_position;
-attribute vec4 a_color;
-attribute vec2 a_local;
-attribute vec2 a_size;
-attribute float a_radius;
-attribute float a_stroke;
-varying vec4 v_color;
-varying vec2 v_local;
-varying vec2 v_size;
-varying float v_radius;
-varying float v_stroke;
-void main() {
-    gl_Position = vec4(a_position, 0.0, 1.0);
-    v_color = a_color;
-    v_local = a_local;
-    v_size = a_size;
-    v_radius = a_radius;
-    v_stroke = a_stroke;
-}
-"#;
-
-pub(crate) const SHAPE_FRAGMENT_SHADER: &str = r#"
-#ifdef GL_FRAGMENT_PRECISION_HIGH
-precision highp float;
-#else
-precision mediump float;
-#endif
-varying vec4 v_color;
-varying vec2 v_local;
-varying vec2 v_size;
-varying float v_radius;
-varying float v_stroke;
-void main() {
-    if (v_radius < 0.0) {
-        float corner = -v_radius - 1.0;
-        vec2 half_size = v_size * 0.5;
-        vec2 q = abs(v_local - half_size) - (half_size - vec2(corner));
-        float distance = length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - corner;
-        float fade = clamp(1.0 - max(distance, 0.0) / v_stroke, 0.0, 1.0);
-        float exterior = clamp(distance + 0.5, 0.0, 1.0);
-        gl_FragColor = vec4(v_color.rgb, v_color.a * fade * exterior);
-    } else if (v_stroke < 0.0) {
-        float coverage = clamp(-v_stroke * 0.5 + 0.5 - abs(v_local.y), 0.0, 1.0);
-        gl_FragColor = vec4(v_color.rgb, v_color.a * coverage);
-    } else if (v_radius <= 0.0 && v_stroke <= 0.0) {
-        gl_FragColor = v_color;
-    } else {
-        vec2 half_size = v_size * 0.5;
-        vec2 q = abs(v_local - half_size) - (half_size - vec2(v_radius));
-        float distance = length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - v_radius;
-        float outer = clamp(0.5 - distance, 0.0, 1.0);
-        float coverage = outer;
-        if (v_stroke > 0.0) {
-            float inner = clamp(0.5 - distance - v_stroke, 0.0, 1.0);
-            coverage = outer - inner;
-        }
-        gl_FragColor = vec4(v_color.rgb, v_color.a * coverage);
-    }
-}
-"#;

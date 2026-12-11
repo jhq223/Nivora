@@ -2,7 +2,7 @@
 
 [English](README.md) · [API 文档](docs/api.zh-CN.md)
 
-Nivora 是支持手柄、触摸和鼠标输入的 Rust UI 库。控件树生成显示列表，由 wgpu 或 OpenGL ES 2 后端绘制。
+Nivora 是支持手柄、触摸和鼠标输入的 Rust UI 库。控件树生成显示列表，由 wgpu 或 Vita GXM 后端绘制。
 
 ![桌面示例的内容库](docs/images/showcase-controls.png)
 
@@ -21,11 +21,7 @@ Nivora 是支持手柄、触摸和鼠标输入的 Rust UI 库。控件树生成�
 - 页面栈和过渡动画、贴行下拉菜单、最多三个操作的弹窗，以及左右两侧通知。
 - 可扩展配色的浅色与深色主题；Switch、Xbox 和 PlayStation 按键提示布局。
 - 可选的内置与应用多语言词条，以及供不同渲染后端复用的 CPU 文本排版。
-- 支持图形、文字、裁剪和 RGBA 图片的 wgpu 与 OpenGL ES 2 渲染后端。
-
-GLES2 后端使用宿主的当前 GL 上下文和已绑定的帧缓冲。
-
-![OpenGL ES 2 离屏示例](docs/images/showcase-gles2.png)
+- 支持图形、文字、裁剪和 RGBA 图片的 wgpu 与 Vita GXM 渲染后端。
 
 ## 运行示例
 
@@ -44,14 +40,6 @@ cargo run -p nivora-render-wgpu --example snapshot -- dropdown target/dropdown.b
 ~~~
 
 场景包括 `home`、`settings`、`dropdown`、`dialog-custom`、`virtual-list` 和 `start`；完整列表见 [snapshot.rs](crates/nivora-render-wgpu/examples/snapshot.rs)。输出路径和尺寸可省略。
-
-GLES2 的 EGL 离屏示例：
-
-~~~sh
-cargo run -p nivora-render-gles2 --example egl_snapshot -- target/gles2-snapshot.bmp
-~~~
-
-EGL 库不在系统搜索路径时，设置 `NIVORA_EGL_LIBRARY`。Windows 下还需提供配套的 `libGLESv2.dll`。输出路径后的宽高参数可省略。依赖 EGL 的测试默认忽略；准备好 EGL 后，运行 `cargo test -p nivora-render-gles2 --example egl_snapshot -- --ignored`，检查像素回读、缓存回收和资源释放。设置 `NIVORA_REQUIRE_ES2=1` 可要求使用 ES 2 上下文。
 
 | 环境变量 | 用途 |
 | --- | --- |
@@ -105,13 +93,17 @@ fn build_page() -> Result<(Ui<Action>, WidgetId), UiError> {
 | `nivora-ui` | 控件、Taffy 布局、焦点、状态、导航、主题、弹窗和本地化。 |
 | `nivora-text` | CPU 文字排版与测量，包括裁剪后的按键图标字体。 |
 | `nivora-render-wgpu` | wgpu 显示列表渲染器，以及桌面和离屏示例。 |
-| `nivora-render-gles2` | OpenGL ES 2 显示列表渲染器，包含字形图集和图片纹理缓存。 |
+| `nivora-render-gxm` | 使用宿主 `vita-native` 上下文的 Vita GXM 渲染器。 |
+
+## PlayStation Vita
+
+在 Vita 目标上使用 `nivora-render-gxm`。先由宿主创建 [vita-native](https://github.com/jhq223/vita-native) 图形上下文，再用 `GxmRenderer::new(&context, font_bytes)` 创建渲染器并测量文字。将界面帧交给 `renderer.render(Target::Screen, &frame)`，绘制完成后调用 `context.present()`。离屏绘制时传入原生帧缓冲目标。
+
+库中已内置编译好的 GXP 着色器。Cg 源码位于 `crates/nivora-render-gxm/shaders`。
 
 ## 限制
 
 窗口、设备输入、图片解码和正文字体由宿主提供。图片需要显式布局尺寸；虚拟列表使用应用提供的行高和叶子条目。自动测量列表、复合子树回收、虚拟网格、多行编辑、表格、树和平台无障碍接口尚未实现。IME 有通用协议与可选 winit 适配，Vita 输入法仍需平台接入与实机验证。
-
-GLES2 像素回读测试已在 Android SDK ANGLE 的严格 OpenGL ES 2.0 上下文中通过。`NIVORA_REQUIRE_ES2=1` 可拒绝更高版本上下文。Vita 实机尚未测试。
 
 ## 许可证与资源
 

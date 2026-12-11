@@ -1,0 +1,9 @@
+uniform sampler2D u_image : TEXUNIT0;
+uniform float4 u_clip;
+uniform float u_mask;
+float4 main(float2 uv : TEXCOORD0, float4 color : TEXCOORD1, float4 pixel : WPOS) : COLOR {
+    if (any(pixel.xy < u_clip.xy) || any(pixel.xy >= u_clip.zw)) discard;
+    float4 image = tex2D(u_image, uv);
+    if (u_mask > 0.5) image = float4(1.0, 1.0, 1.0, image.r);
+    return image * color;
+}
